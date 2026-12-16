@@ -17,62 +17,25 @@ jobs:
         include:
           - os: windows-latest
           - os: ubuntu-latest
-          - os: macos-14
+          - os: macos-15
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: github.com/AMDphreak/notorious
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: github.com/AMDphreak/notorious
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/dew
-          path: github.com/dlang-supplemental/dew
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/dui
-          path: github.com/dlang-supplemental/dui
-      # dew dub.sdl path-pins vello-d for every config validation
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/vello-d
-          path: github.com/dlang-supplemental/vello-d
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/glfw-d
-          path: github.com/dlang-supplemental/glfw-d
       - uses: dlang-community/setup-dlang@v2
         with:
           compiler: ldc-latest
-      # Needed for -c windowed (vello-d cargo preBuild).
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Linux window system deps (GLFW)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
-            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-      - name: Test
+      - name: Run unit tests
         run: dub test -c unittest --compiler=ldc2
-      - name: Build headless
-        run: dub build -c application --compiler=ldc2 --build=release
-      - name: Smoke
-        shell: bash
-        run: ./notorious --version || ./notorious.exe --version
-      - name: Build windowed
+      - name: Build headless & verify CLI/layout self-test
         shell: bash
         run: |
           set -euo pipefail
-          BRIDGE_ROOT="../../dlang-supplemental/vello-d/vello_bridge"
-          cargo build --release --manifest-path "$BRIDGE_ROOT/Cargo.toml"
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            export VELLO_BRIDGE_DIR="$(cd "$BRIDGE_ROOT/target/release" && pwd -W)"
-            export DFLAGS="-L=${VELLO_BRIDGE_DIR}/vello_bridge.dll.lib"
+            dub build --compiler=ldc2 --build=release
+            ./notorious.exe --version
+            ./notorious.exe --self-test
           else
-            export VELLO_BRIDGE_DIR="$(cd "$BRIDGE_ROOT/target/release" && pwd)"
-            export DFLAGS="-L=${VELLO_BRIDGE_DIR}/libvello_bridge.a"
+            dub build -c application --compiler=ldc2 --build=release
+            ./notorious --version
+            ./notorious --headless
           fi
-          dub build -c windowed --compiler=ldc2 --build=release

@@ -1,12 +1,13 @@
 name "notorious"
-description "Cross-platform sticky notes + notepad hybrid (D + dui/dew)"
-authors "amdphreak"
-copyright "Copyright © 2026, AMDphreak"
+description "Cross-platform desktop notes, checklists, and canvas studio (D + dui/dew)"
+authors "Desktop-Tooling contributors"
+copyright "Copyright © 2026, Desktop-Tooling contributors"
 license "BSL-1.0"
-version "0.1.2"
+version "0.2.0"
 
-dependency "dui" path="../../dlang-supplemental/dui"
-dependency "dew" path="../../dlang-supplemental/dew"
+dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="2b476f296a5a94851eeb3cb3acb31e46648413be"
+dependency "dew" repository="git+https://github.com/dlang-supplemental/dew.git" version="553aa0050efac56ec47256b44cb333659e03a7ee"
+dependency "app-essentials" repository="git+https://github.com/dev-centr/app-essentials.git" version="b2efb6c4157d5a69f3e7a8de5c2042338f1320aa"
 dependency "tgc" version="~>0.2.0"
 
 targetType "executable"
@@ -16,35 +17,35 @@ sourcePaths "source"
 importPaths "source"
 stringImportPaths "."
 
-configuration "application" {
-	targetType "executable"
-	mainSourceFile "source/app.d"
-	versions "DewHeadless"
-}
-
+# Default windowed desktop build: Native Win32 ClearType GDI on Windows (SUBSYSTEM:WINDOWS, zero console),
+# or DewHeadless fallback if NotoriousVello is not selected.
 configuration "windowed" {
 	targetType "executable"
 	mainSourceFile "source/app.d"
-	versions "NotoriousWindowed"
+	versions "NotoriousWindowed" "Tgc_default"
+	lflags "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup" platform="windows-ldc"
+	libs "user32" "gdi32" "advapi32" "shell32" "ole32" "dwmapi" platform="windows"
+}
+
+configuration "windowed-posix" {
+	targetType "executable"
+	mainSourceFile "source/app.d"
+	versions "NotoriousWindowed" "NotoriousVello" "Tgc_default"
 	subConfiguration "dew" "gpu"
-	dependency "glfw-d" path="../../dlang-supplemental/glfw-d"
-	dependency "vello-d" path="../../dlang-supplemental/vello-d"
-	# VELLO_BRIDGE_DIR must be an absolute path to vello_bridge/target/release
-	# (CI sets it). LDC passes lflags as -L<flag>, so bare .lib paths are not inputs —
-	# use libs + /LIBPATH (or -L) instead.
-	platform "windows" {
-		lflags "/SUBSYSTEM:WINDOWS"
-		lflags "/LIBPATH:$VELLO_BRIDGE_DIR"
-		libs "vello_bridge" "advapi32" "userenv" "ws2_32" "bcrypt" "ntdll" "kernel32" "shell32" "ole32"
-	}
-	platform "posix" {
-		lflags "-L$VELLO_BRIDGE_DIR"
-		libs "vello_bridge" "pthread" "dl" "m"
-	}
+	dependency "glfw-d" repository="git+https://github.com/dlang-supplemental/glfw-d.git" version="cf7dc46c606c816a0031f6775c07acb63e03f2bd"
+	dependency "vello-d" repository="git+https://github.com/dlang-supplemental/vello-d.git" version="8973eeaf8dff34c0c87d95f4704f061bb20bb3f7"
+	lflags "-L$VELLO_BRIDGE_DIR" platform="posix"
+	libs "vello_bridge" "pthread" "dl" "m" platform="posix"
+}
+
+configuration "application" {
+	targetType "executable"
+	mainSourceFile "source/app.d"
+	versions "DewHeadless" "Tgc_default"
 }
 
 configuration "unittest" {
 	targetType "executable"
 	mainSourceFile "source/app.d"
-	versions "DewHeadless" "NotoriousTest"
+	versions "DewHeadless" "NotoriousTest" "Tgc_default"
 }

@@ -1,7 +1,9 @@
-/// Note editor: text / canvas mode switch, formatting, clipboard shortcuts.
+/// Note + interactive Checklist + Canvas editor with format toolbar & Copy-as adapters.
 module notorious.editor_ui;
 
 import std.format : format;
+import std.string : strip;
+import std.uuid : randomUUID;
 import dew;
 import dui;
 import notorious.model;
@@ -10,6 +12,7 @@ import notorious.markdown;
 import notorious.html_export;
 import notorious.formats;
 import notorious.copy_as;
+import notorious.ui_kit;
 
 struct EditorState
 {
@@ -18,24 +21,29 @@ struct EditorState
     UndoStack!NoteDoc undo;
     CopyAsState copyAs;
     State!string title = State!string("");
+    State!string folder = State!string("Inbox");
     State!string bodyText = State!string("");
+    State!string newChecklistText = State!string("");
     State!string status = State!string("");
     State!int fontSize = State!int(14);
     State!bool bold = State!bool(false);
     void delegate() @safe onBack;
     void delegate() @safe onSaved;
+    void delegate(string deletedId) @safe onDeleted;
 }
 
 void syncFromDoc(ref EditorState st) @safe
 {
     st.title = st.doc.title;
+    st.folder = st.doc.folder.length ? st.doc.folder : "Inbox";
     st.bodyText = st.doc.bodyText;
 }
 
 void syncToDoc(ref EditorState st) @safe
 {
-    st.doc.title = st.title.value;
-    if (st.doc.mode == NoteMode.text)
+    st.doc.title = st.title.value.length ? st.title.value : "Untitled";
+    st.doc.folder = st.folder.value.strip.length ? st.folder.value.strip : "Inbox";
+    if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist)
         st.doc.bodyText = st.bodyText.value;
 }
 
@@ -70,35 +78,104 @@ void switchToCanvas(ref EditorState st) @safe
     if (st.doc.mode == NoteMode.canvas)
         return;
     pushUndo(st);
+    if (st.doc.isChecklist)
+        convertChecklistToNote(st.doc);
     syncToDoc(st);
     convertTextToCanvas(st.doc);
     st.status = "Canvas mode — Undo reverts until you add shapes";
 }
 
-void switchToText(ref EditorState st) @safe
+void switchToText(ref EditorState st, NoteMode targetMode = NoteMode.text) @safe
 {
-    if (st.doc.mode == NoteMode.text)
-        return;
-    if (!canRevertToText(st.doc))
+    if (st.doc.mode == NoteMode.canvas)
     {
-        st.status = "Locked in canvas: diagram shapes present (Undo may still help)";
-        return;
+        if (!canRevertToText(st.doc))
+        {
+            st.status = "Locked in canvas: diagram shapes present (Undo may still help)";
+            return;
+        }
+        pushUndo(st);
+        if (!convertCanvasToText(st.doc))
+        {
+            st.status = "Could not convert canvas -> text";
+            return;
+        }
     }
-    pushUndo(st);
-    if (!convertCanvasToText(st.doc))
-    {
-        st.status = "Could not convert canvas → text";
-        return;
-    }
+    st.doc.mode = targetMode;
     syncFromDoc(st);
-    st.status = "Text mode";
+    st.status = targetMode == NoteMode.doc ? "Doc mode (CentrMark)" : "Plain note mode";
+}
+
+void toggleChecklistConversion(ref EditorState st) @safe
+{
+    pushUndo(st);
+    syncToDoc(st);
+    if (st.doc.isChecklist)
+    {
+        convertChecklistToNote(st.doc);
+        syncFromDoc(st);
+        st.status = "Converted checklist -> note";
+    }
+    else
+    {
+        if (st.doc.mode == NoteMode.canvas)
+            switchToText(st, NoteMode.text);
+        convertNoteToChecklist(st.doc);
+        st.status = "Converted note -> checklist";
+    }
+    if (st.store !is null)
+        st.store.save(st.doc);
+    if (st.onSaved !is null)
+        st.onSaved();
+}
+
+void addChecklistItem(ref EditorState st) @safe
+{
+    auto txt = st.newChecklistText.value.strip;
+    if (!txt.length)
+        return;
+    pushUndo(st);
+    st.doc.isChecklist = true;
+    st.doc.checklist ~= ChecklistItem(randomUUID().toString, txt, false);
+    st.newChecklistText = "";
+    if (st.store !is null)
+        st.store.save(st.doc);
+    st.status = "Added task";
+    if (st.onSaved !is null)
+        st.onSaved();
+}
+
+void toggleChecklistItem(ref EditorState st, size_t idx) @safe
+{
+    if (idx >= st.doc.checklist.length)
+        return;
+    pushUndo(st);
+    st.doc.checklist[idx].done = !st.doc.checklist[idx].done;
+    if (st.store !is null)
+        st.store.save(st.doc);
+    st.status = st.doc.checklist[idx].done ? "Completed item" : "Reopened item";
+    if (st.onSaved !is null)
+        st.onSaved();
+}
+
+void removeChecklistItem(ref EditorState st, size_t idx) @safe
+{
+    if (idx >= st.doc.checklist.length)
+        return;
+    pushUndo(st);
+    st.doc.checklist = st.doc.checklist[0 .. idx] ~ st.doc.checklist[idx + 1 .. $];
+    if (st.store !is null)
+        st.store.save(st.doc);
+    st.status = "Removed item";
+    if (st.onSaved !is null)
+        st.onSaved();
 }
 
 void copyAsHtml(ref EditorState st) @safe
 {
     syncToDoc(st);
     auto html = toHtmlFragment(st.doc);
-    auto plain = st.doc.mode == NoteMode.text ? st.doc.bodyText : toMarkdown(st.doc);
+    auto plain = st.doc.mode != NoteMode.canvas ? st.doc.bodyText : toMarkdown(st.doc);
     if (copyHtml(html, plain))
         st.status = "Copied HTML (no sticky background)";
     else
@@ -115,8 +192,7 @@ void copyAsMarkdown(ref EditorState st) @safe
 void saveNote(ref EditorState st) @safe
 {
     syncToDoc(st);
-    // Apply font toolbar to a span covering whole body when bold toggled in text mode.
-    if (st.doc.mode == NoteMode.text && (st.bold.value || st.fontSize.value != 14))
+    if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist && (st.bold.value || st.fontSize.value != 14))
     {
         TextSpan sp;
         sp.start = 0;
@@ -125,7 +201,8 @@ void saveNote(ref EditorState st) @safe
         sp.fontSize = cast(float) st.fontSize.value;
         st.doc.spans = [sp];
     }
-    st.store.save(st.doc);
+    if (st.store !is null)
+        st.store.save(st.doc);
     st.status = "Saved";
     if (st.onSaved !is null)
         st.onSaved();
@@ -138,7 +215,7 @@ void cycleBackground(ref EditorState st) @safe
         ColorRgba.rgb(200, 230, 255),
         ColorRgba.rgb(220, 255, 220),
         ColorRgba.rgb(255, 220, 230),
-        ColorRgba.rgb(245, 245, 245),
+        ColorRgba.rgb(245, 245, 248),
     ];
     pushUndo(st);
     size_t idx = 0;
@@ -149,63 +226,139 @@ void cycleBackground(ref EditorState st) @safe
             break;
         }
     st.doc.background = palette[idx];
-    st.status = "Background updated";
+    st.status = "Sticky color updated";
 }
 
-Widget buildEditor(ref EditorState st) @safe
+private void appendSnippet(ref EditorState st, string snippet) @safe
+{
+    pushUndo(st);
+    auto cur = st.bodyText.value;
+    if (cur.length && cur[$ - 1] != '\n')
+        cur ~= "\n";
+    st.bodyText = cur ~ snippet;
+    st.doc.bodyText = st.bodyText.value;
+    st.status = "Inserted snippet";
+}
+
+Widget buildEditor(ref EditorState st) @trusted
 {
     Widget[] kids;
     kids ~= HStack(
-        Button("← Catalog").touchFriendly().onClick(() {
-            if (st.onBack !is null)
-                st.onBack();
+        VStack(FieldBox(st.title, "Note title…", 34)).flexGrow(1),
+        VStack(FieldBox(st.folder, "Folder", 34)).width(128),
+        StyledButton(st.doc.pinned ? "Pinned" : "Pin",
+            st.doc.pinned ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
+            st.doc.pinned = !st.doc.pinned;
+            saveNote(st);
         }),
-        boundTextField(st.title, "Title").width(280).height(36),
-        Spacer(),
-        Button("Save").touchFriendly().onClick(() { saveNote(st); }),
-        Button("Undo").touchFriendly().onClick(() { doUndo(st); }),
-        Button("Redo").touchFriendly().onClick(() { doRedo(st); }),
-    ).spacing(8).width(Length.percent(100));
+        StyledButton("Save", ButtonVariant.accent, () @safe { saveNote(st); }),
+        StyledButton("Undo", ButtonVariant.secondary, () @safe { doUndo(st); }),
+        StyledButton("Redo", ButtonVariant.secondary, () @safe { doRedo(st); }),
+    ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
 
-    kids ~= HStack(
-        Button(st.doc.mode == NoteMode.text ? "Mode: Text" : "Mode: Canvas")
-            .touchFriendly()
-            .onClick(() {
-                if (st.doc.mode == NoteMode.text)
-                    switchToCanvas(st);
-                else
-                    switchToText(st);
+    const edPaneW = contentWidth() >= 960f ? (contentWidth() - 540f) : (contentWidth() - 240f);
+    kids ~= ButtonWrap(
+        [
+            StyledButton("Plain", st.doc.mode == NoteMode.text && !st.doc.isChecklist ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @safe { switchToText(st, NoteMode.text); }),
+            StyledButton("Doc", st.doc.mode == NoteMode.doc && !st.doc.isChecklist ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @safe { switchToText(st, NoteMode.doc); }),
+            StyledButton("Canvas", st.doc.mode == NoteMode.canvas ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @safe { switchToCanvas(st); }),
+            StyledButton(st.doc.isChecklist ? "Convert -> Note" : "Convert -> Checklist",
+                st.doc.isChecklist ? ButtonVariant.accent : ButtonVariant.secondary,
+                () @safe { toggleChecklistConversion(st); }),
+            StyledButton("Bg Color", ButtonVariant.bordered, () @safe { cycleBackground(st); }),
+            StyledButton("Copy HTML", ButtonVariant.secondary, () @safe { copyAsHtml(st); }),
+            StyledButton("Copy as…", ButtonVariant.secondary, () @safe {
+                syncToDoc(st);
+                openCopyAs(st.copyAs);
+                st.status = "Copy as…";
             }),
-        Button("Bg color").touchFriendly().onClick(() { cycleBackground(st); }),
-        Button("Bold").touchFriendly().onClick(() { st.bold = !st.bold.value; }),
-        Button("A−").touchFriendly().onClick(() {
-            if (st.fontSize.value > 10)
-                st.fontSize = st.fontSize.value - 1;
-        }),
-        Text(format("%s pt", st.fontSize.value)).fontSize(12),
-        Button("A+").touchFriendly().onClick(() {
-            if (st.fontSize.value < 48)
-                st.fontSize = st.fontSize.value + 1;
-        }),
-        Button("Copy HTML").touchFriendly().onClick(() { copyAsHtml(st); }),
-        Button("Copy as…").touchFriendly().onClick(() {
-            syncToDoc(st);
-            openCopyAs(st.copyAs);
-            st.status = "Copy as…";
-        }),
-        Text(st.doc.lineEnding == LineEnding.lf ? "LF · UTF-8" : "line endings").fontSize(11),
-    ).spacing(6).width(Length.percent(100));
+            StyledButton("Delete", ButtonVariant.destructive, () @safe {
+                if (st.store !is null && st.doc.id.length)
+                {
+                    auto delId = st.doc.id;
+                    st.store.remove(delId);
+                    if (st.onDeleted !is null)
+                        st.onDeleted(delId);
+                }
+            }),
+        ],
+        [
+            "Plain", "Doc", "Canvas",
+            st.doc.isChecklist ? "Convert -> Note" : "Convert -> Checklist",
+            "Bg Color", "Copy HTML", "Copy as…", "Delete"
+        ],
+        edPaneW
+    );
+
+    if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist)
+    {
+        kids ~= ButtonWrap(
+            [
+                StyledButton("+ Heading", ButtonVariant.plain, () @safe { appendSnippet(st, "# Section\n"); }),
+                StyledButton("+ Bullet", ButtonVariant.plain, () @safe { appendSnippet(st, "- Item\n"); }),
+                StyledButton("+ Task", ButtonVariant.plain, () @safe { appendSnippet(st, "- [ ] Task\n"); }),
+                StyledButton("+ Code", ButtonVariant.plain, () @safe { appendSnippet(st, "```\n\n```\n"); }),
+                StyledButton("Bold", st.bold.value ? ButtonVariant.accent : ButtonVariant.bordered,
+                    () @safe { st.bold = !st.bold.value; }),
+                StyledButton("A−", ButtonVariant.bordered, () @safe {
+                    if (st.fontSize.value > 10)
+                        st.fontSize = st.fontSize.value - 1;
+                }),
+                Label(format("%s pt", st.fontSize.value), LabelStyle.secondary),
+                StyledButton("A+", ButtonVariant.bordered, () @safe {
+                    if (st.fontSize.value < 36)
+                        st.fontSize = st.fontSize.value + 1;
+                }),
+                Label(st.doc.lineEnding == LineEnding.lf ? "LF · UTF-8" : "CRLF · UTF-8", LabelStyle.caption),
+            ],
+            ["+ Heading", "+ Bullet", "+ Task", "+ Code", "Bold", "A−", "14 pt", "A+", "LF · UTF-8"],
+            edPaneW
+        );
+    }
 
     if (st.copyAs.sourceFormatId.value.length)
     {
-        kids ~= buildSourceEditor(st.doc, st.copyAs, st.status);
+        kids ~= Container(buildSourceEditor(st.doc, st.copyAs, st.status))
+            .flexGrow(1).width(Length.percent(100));
     }
-    else if (st.doc.mode == NoteMode.text)
+    else if (st.doc.isChecklist)
     {
-        kids ~= boundTextArea(st.bodyText, "Write your note…", 360)
+        Widget[] chkRows;
+        foreach (i, item; st.doc.checklist)
+        {
+            const idx = i;
+            chkRows ~= HStack(
+                CheckBox(item.text.length ? item.text : "(empty task)", item.done)
+                    .flexGrow(1)
+                    .onClick(() @safe { toggleChecklistItem(st, idx); }),
+                StyledButton("Remove", ButtonVariant.plain, () @safe { removeChecklistItem(st, idx); }),
+            ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
+        }
+        auto addBar = HStack(
+            VStack(FieldBox(st.newChecklistText, "Add checklist item…", 34)).flexGrow(1),
+            StyledButton("Add Item", ButtonVariant.accent, () @safe { addChecklistItem(st); }),
+        ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
+        kids ~= Card(
+            HStack(
+                Label(format("Checklist (%s/%s done)", checklistDoneCount(st.doc), st.doc.checklist.length), LabelStyle.headline),
+                Spacer(),
+                Label("Tip: Convert -> Note turns items back into Markdown - [ ] lines", LabelStyle.caption),
+            ).width(Length.percent(100)),
+            addBar,
+            ScrollArea_("checklist-items", LongCol(chkRows, 6)),
+        ).flexGrow(1);
+    }
+    else if (st.doc.mode != NoteMode.canvas)
+    {
+        kids ~= boundTextArea(st.bodyText, "Write your note (Markdown / plain text)…")
             .background(st.doc.background)
             .fontSize(cast(float) st.fontSize.value)
-            .bold(st.bold.value);
+            .bold(st.bold.value)
+            .width(Length.percent(100))
+            .flexGrow(1);
     }
     else
     {
@@ -213,39 +366,36 @@ Widget buildEditor(ref EditorState st) @safe
         foreach (ref ct; st.doc.canvasTexts)
         {
             auto label = ct.text.length ? ct.text : "(empty text)";
-            canvasKids ~= Text(label)
-                .fontSize(ct.fontSize)
-                .bold(ct.bold);
+            canvasKids ~= Text(label).fontSize(ct.fontSize).bold(ct.bold);
         }
         if (st.doc.shapes.length)
-            canvasKids ~= Text(format("%s shape(s) — text reverse locked", st.doc.shapes.length))
-                .fontSize(12);
+            canvasKids ~= Label(format("%s shape(s) — text reverse locked", st.doc.shapes.length), LabelStyle.caption);
         kids ~= Canvas(canvasKids)
             .showGrid(true)
             .background(st.doc.background)
             .width(Length.percent(100))
-            .height(360)
+            .flexGrow(1)
             .padding(16)
             .spacing(8);
-        kids ~= Text("Canvas text from conversion. Diagram tools land in a later version; Undo restores text mode.")
-            .fontSize(11);
-        kids ~= Text("Codebox overlay preview (50% → pop-out) is planned; formats stay first-party D modules.")
-            .fontSize(11);
     }
 
     if (st.copyAs.open.value)
         kids ~= buildCopyAsModal(st.doc, st.copyAs, st.status);
 
-    kids ~= Text(st.status.value).fontSize(12);
+    kids ~= HStack(
+        Label(st.status.value.length ? st.status.value : "Ready", LabelStyle.caption),
+        Spacer(),
+        Label(format("%s chars", st.doc.isChecklist ? st.doc.checklist.length : st.bodyText.value.length), LabelStyle.caption),
+    ).width(Length.percent(100));
 
     return VStack(kids)
-        .spacing(10)
+        .spacing(8)
         .padding(12)
         .width(Length.percent(100))
-        .height(Length.percent(100));
+        .height(Length.percent(100))
+        .alignItems(AlignItems.Stretch);
 }
 
-/// Handle global editor shortcuts from host key polling.
 void handleEditorShortcut(ref EditorState st, KeyEvent ev) @safe
 {
     if (ev.phase != KeyPhase.Down)

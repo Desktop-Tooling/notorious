@@ -11,7 +11,15 @@ import dew : ColorRgba;
 enum NoteMode : string
 {
     text = "text",
+    doc = "doc",
     canvas = "canvas",
+}
+
+struct ChecklistItem
+{
+    string id;
+    string text;
+    bool done;
 }
 
 enum LineEnding : string
@@ -62,6 +70,11 @@ struct NoteDoc
 {
     string id;
     string title = "Untitled";
+    string folder = "Inbox";
+    bool pinned;
+    string[] tags;
+    bool isChecklist;
+    ChecklistItem[] checklist;
     NoteMode mode = NoteMode.text;
     /// Plain body used in text mode (and kept as recovery snapshot).
     string bodyText;
@@ -80,14 +93,89 @@ bool canRevertToText(const ref NoteDoc doc) @safe pure nothrow
     return doc.shapes.length == 0;
 }
 
-NoteDoc newNote(string title = "Untitled") @safe
+NoteDoc newNote(string title = "Untitled", string folder = "Inbox", bool asChecklist = false) @safe
 {
     NoteDoc n;
     n.id = randomUUID().toString;
     n.title = title;
+    n.folder = folder.length ? folder : "Inbox";
     n.bodyText = "";
+    n.isChecklist = asChecklist;
+    if (asChecklist)
+        n.checklist = [ChecklistItem(randomUUID().toString, "", false)];
     n.background = ColorRgba.rgb(255, 249, 196);
     return n;
+}
+
+/// Convert a text note into an interactive TickTick-style checklist (idempotent).
+void convertNoteToChecklist(ref NoteDoc doc) @safe
+{
+    if (doc.isChecklist)
+        return;
+    ChecklistItem[] items;
+    foreach (raw; doc.bodyText.splitLines())
+    {
+        auto t = raw.strip;
+        if (!t.length)
+            continue;
+        bool done = false;
+        if (t.length >= 6 && (t[0 .. 6] == "- [x] " || t[0 .. 6] == "- [X] "))
+        {
+            done = true;
+            t = t[6 .. $].strip;
+        }
+        else if (t.length >= 6 && t[0 .. 6] == "- [ ] ")
+        {
+            t = t[6 .. $].strip;
+        }
+        else if (t.length >= 4 && (t[0 .. 4] == "[x] " || t[0 .. 4] == "[X] "))
+        {
+            done = true;
+            t = t[4 .. $].strip;
+        }
+        else if (t.length >= 4 && t[0 .. 4] == "[ ] ")
+        {
+            t = t[4 .. $].strip;
+        }
+        else if (t.length >= 2 && (t[0 .. 2] == "- " || t[0 .. 2] == "* " || t[0 .. 2] == "• "))
+        {
+            t = t[2 .. $].strip;
+        }
+        if (t.length)
+            items ~= ChecklistItem(randomUUID().toString, t, done);
+    }
+    if (!items.length)
+        items ~= ChecklistItem(randomUUID().toString, "", false);
+    doc.checklist = items;
+    doc.isChecklist = true;
+}
+
+/// Convert an interactive checklist back into Markdown `- [ ]` / `- [x]` note text.
+void convertChecklistToNote(ref NoteDoc doc) @safe
+{
+    if (!doc.isChecklist)
+        return;
+    auto ap = appender!string();
+    foreach (i, item; doc.checklist)
+    {
+        if (!item.text.strip.length && doc.checklist.length > 1)
+            continue;
+        if (ap.data.length)
+            ap.put("\n");
+        ap.put(item.done ? "- [x] " : "- [ ] ");
+        ap.put(item.text);
+    }
+    doc.bodyText = ap.data;
+    doc.isChecklist = false;
+}
+
+size_t checklistDoneCount(const ref NoteDoc doc) @safe pure nothrow
+{
+    size_t c;
+    foreach (ref it; doc.checklist)
+        if (it.done)
+            c++;
+    return c;
 }
 
 /// Split body into paragraphs (blank-line separated) for canvas conversion.
@@ -203,4 +291,20 @@ unittest
     n.shapes ~= CanvasShape("1", "rect", 0, 0, 10, 10, "");
     convertTextToCanvas(n);
     assert(!convertCanvasToText(n));
+}
+
+unittest
+{
+    auto n = newNote("Tasks", "Work");
+    n.bodyText = "- [x] Ship dew\n- [ ] Ship notorious\nPlain item";
+    convertNoteToChecklist(n);
+    assert(n.isChecklist);
+    assert(n.checklist.length == 3);
+    assert(checklistDoneCount(n) == 1);
+    assert(n.checklist[0].done && n.checklist[0].text == "Ship dew");
+    assert(!n.checklist[1].done && n.checklist[1].text == "Ship notorious");
+    convertChecklistToNote(n);
+    assert(!n.isChecklist);
+    assert(n.bodyText.canFind("- [x] Ship dew"));
+    assert(n.bodyText.canFind("- [ ] Plain item"));
 }

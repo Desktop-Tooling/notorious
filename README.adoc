@@ -7,22 +7,22 @@ ifdef::env-github[]
 ++++
 <a id="readme-top"></a>
 <div align="center">
-<a href="https://github.com/AMDphreak/notorious/graphs/contributors"><img src="https://img.shields.io/github/contributors/AMDphreak/notorious.svg?style=for-the-badge" alt="Contributors"></a>
-<a href="https://github.com/AMDphreak/notorious/network/members"><img src="https://img.shields.io/github/forks/AMDphreak/notorious.svg?style=for-the-badge" alt="Forks"></a>
-<a href="https://github.com/AMDphreak/notorious/stargazers"><img src="https://img.shields.io/github/stars/AMDphreak/notorious.svg?style=for-the-badge" alt="Stars"></a>
-<a href="https://github.com/AMDphreak/notorious/issues"><img src="https://img.shields.io/github/issues/AMDphreak/notorious.svg?style=for-the-badge" alt="Issues"></a>
-<a href="https://github.com/AMDphreak/notorious/blob/main/LICENSE"><img src="https://img.shields.io/github/license/AMDphreak/notorious.svg?style=for-the-badge" alt="License"></a>
+<a href="https://github.com/Desktop-Tooling/notorious/graphs/contributors"><img src="https://img.shields.io/github/contributors/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="Contributors"></a>
+<a href="https://github.com/Desktop-Tooling/notorious/network/members"><img src="https://img.shields.io/github/forks/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="Forks"></a>
+<a href="https://github.com/Desktop-Tooling/notorious/stargazers"><img src="https://img.shields.io/github/stars/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="Stars"></a>
+<a href="https://github.com/Desktop-Tooling/notorious/issues"><img src="https://img.shields.io/github/issues/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="Issues"></a>
+<a href="https://github.com/Desktop-Tooling/notorious/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="License"></a>
 <br />
 <h3 align="center">Notorious</h3>
 <p align="center">
-Sticky notes meet Notepad — catalog, search, per-note colors, text↔canvas mode, Markdown/HTML clipboard.<br />
-Built with <a href="https://github.com/dlang-supplemental/dui">dui</a> / <a href="https://github.com/dlang-supplemental/dew">dew</a>.
+TickTick-inspired desktop notes, checklists &amp; canvas studio — folders, pins, note↔checklist conversion, Markdown/HTML clipboard.<br />
+Built with <a href="https://github.com/dlang-supplemental/dui">dui</a> / <a href="https://github.com/dlang-supplemental/dew">dew</a> and <a href="https://github.com/dlang-supplemental/tgc">tgc</a>.
 <br /><br />
-<a href="https://github.com/AMDphreak/notorious/releases"><strong>Download »</strong></a>
+<a href="https://github.com/Desktop-Tooling/notorious/releases"><strong>Download »</strong></a>
 ·
-<a href="https://github.com/AMDphreak/notorious/issues/new?labels=bug">Report Bug</a>
+<a href="https://github.com/Desktop-Tooling/notorious/issues/new?labels=bug">Report Bug</a>
 ·
-<a href="https://github.com/AMDphreak/notorious/issues/new?labels=enhancement">Request Feature</a>
+<a href="https://github.com/Desktop-Tooling/notorious/issues/new?labels=enhancement">Request Feature</a>
 </p>
 </div>
 ++++
@@ -58,12 +58,12 @@ Defaults favor code-friendly files: UTF-8 and LF line endings.
 
 [source,bash]
 ----
-# Co-dev: sibling checkouts of dlang-supplemental/dew and dui
-dub build -c application --compiler=ldc2   # headless / SoftwareBackend CI check
-dub build -c windowed --compiler=ldc2      # GLFW + Vello UI (what releases ship)
+dub build --compiler=ldc2 --build=release              # Native GUI (Win32 ClearType GDI on Windows)
+dub build -c windowed-posix --compiler=ldc2 --build=release # GLFW + Vello GPU UI on Linux/macOS
+dub build -c application --compiler=ldc2                # Headless SoftwareBackend check
 ----
 
-Windows installer: see [`installer/notorious.iss`](installer/notorious.iss) (Inno Setup). Tagged releases publish `Notorious-*-windows-*-setup.exe` as a top-level asset alongside the portable zips. Releases build `-c windowed` (not the headless CI config).
+Windows installer: built with **Ibex** (`installer.kdl` -> `ibex build . --plugin=nsis`). Tagged releases publish `Notorious-*-windows-*-setup.exe`, WinGet, and `Desktop-Tooling/homebrew-tap`.
 
 * **Product name:** Notorious (Start Menu / title bar).
 * **Commands:** `note` (primary), `noto` (fallback if `note` is taken), `notorious` — same app. Installer drops three `.exe` shims, registers **App Paths** (Win+R), and can append the install folder to **user PATH** (terminals / scripts). Open a new shell after install so PATH refreshes.

@@ -1,35 +1,41 @@
 /**
- * Notorious — sticky notes + notepad hybrid on dui/dew.
- *
- * Modes: Text (notepad) ↔ Canvas (diagram-ready text blocks).
- * Canvas conversion is reversible until non-text shapes exist; Undo restores prior snapshots.
+ * Notorious — cross-platform TickTick-inspired notes, checklists, and canvas studio
+ * built with D, dui/dew, and tgc.
  */
 module app;
 
+import tgc.gcobj;
 import std.stdio;
 import std.getopt;
 import notorious;
 
-void main(string[] args)
+int main(string[] args)
 {
+    attachParentConsoleIfAny();
+
     bool showVersion;
     bool headlessDemo;
+    bool selfTest;
     auto helpInfo = getopt(args,
         "version", "Print version and exit", &showVersion,
-        "headless", "Run one SoftwareBackend frame (CI / smoke)", &headlessDemo);
+        "headless", "Run one SoftwareBackend frame (CI / smoke)", &headlessDemo,
+        "self-test", "Run automated UI + layout audit across screens", &selfTest);
     if (helpInfo.helpWanted)
     {
-        defaultGetoptPrinter("Notorious — notes that stick.", helpInfo.options);
-        return;
+        defaultGetoptPrinter("Notorious — notes, checklists & canvas studio.", helpInfo.options);
+        return 0;
     }
     if (showVersion)
     {
         writeln(appVersionLine);
-        return;
+        return 0;
     }
 
     auto store = NoteStore.openDefault();
     store.ensureSeed();
+
+    if (selfTest)
+        return runSelfTest(store);
 
     version (NotoriousWindowed)
     {
@@ -42,4 +48,5 @@ void main(string[] args)
     {
         runHeadlessCatalog(store);
     }
+    return 0;
 }

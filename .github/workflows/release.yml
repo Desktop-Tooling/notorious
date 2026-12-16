@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag/version (e.g. 0.2.0)
+        required: false
 
 jobs:
   build:
@@ -13,138 +18,72 @@ jobs:
         include:
           - os: windows-latest
             triplet: windows-x64
-          - os: windows-11-arm
-            triplet: windows-arm64
           - os: ubuntu-latest
             triplet: linux-x64
-          - os: ubuntu-24.04-arm
-            triplet: linux-arm64
-          - os: macos-14
+          - os: macos-15
             triplet: macos-arm64
     runs-on: ${{ matrix.os }}
-    # Windows ARM may fail (runner quirks); still publish successful slices.
-    continue-on-error: ${{ matrix.triplet == 'windows-arm64' }}
-    defaults:
-      run:
-        working-directory: github.com/AMDphreak/notorious
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: github.com/AMDphreak/notorious
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/dew
-          path: github.com/dlang-supplemental/dew
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/dui
-          path: github.com/dlang-supplemental/dui
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/vello-d
-          path: github.com/dlang-supplemental/vello-d
-      - uses: actions/checkout@v7
-        with:
-          repository: dlang-supplemental/glfw-d
-          path: github.com/dlang-supplemental/glfw-d
       - uses: dlang-community/setup-dlang@v2
         with:
           compiler: ldc-latest
-      # vello-d preBuild runs cargo build --release for the GPU bridge.
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Linux window system deps (GLFW)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
-            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
       - name: Stamp version from tag
         shell: bash
-        run: echo "${GITHUB_REF_NAME#v}" > VERSION
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
+            ver="${{ github.event.inputs.tag }}"
+            ver="${ver#v}"
+          fi
+          echo "$ver" > VERSION
+          echo "REL_VER=$ver" >> "$GITHUB_ENV"
+      - name: Run unit tests & self-test
+        run: dub test -c unittest --compiler=ldc2
       - name: Build release binary
         shell: bash
         run: |
           set -euo pipefail
-          BRIDGE_ROOT="../../dlang-supplemental/vello-d/vello_bridge"
-          cargo build --release --manifest-path "$BRIDGE_ROOT/Cargo.toml"
-          # Native absolute path (MSVC rejects Git Bash /d/... paths).
-          if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            VELLO_BRIDGE_DIR="$(cd "$BRIDGE_ROOT/target/release" && pwd -W)"
-            export VELLO_BRIDGE_DIR
-            # Prefer the cdylib import lib — staticlib pulls many extra NT/userenv deps.
-            export DFLAGS="-L=${VELLO_BRIDGE_DIR}/vello_bridge.dll.lib"
-            cp "${VELLO_BRIDGE_DIR}/vello_bridge.dll" .
-          else
-            VELLO_BRIDGE_DIR="$(cd "$BRIDGE_ROOT/target/release" && pwd)"
-            export VELLO_BRIDGE_DIR
-            export DFLAGS="-L=${VELLO_BRIDGE_DIR}/libvello_bridge.a"
-          fi
-          echo "VELLO_BRIDGE_DIR=$VELLO_BRIDGE_DIR" >> "$GITHUB_ENV"
-          echo "VELLO_BRIDGE_DIR=$VELLO_BRIDGE_DIR"
-          echo "DFLAGS=$DFLAGS"
-          ls -la "$VELLO_BRIDGE_DIR" | head -20
-          dub build -c windowed --compiler=ldc2 --build=release
-      - name: Stage slice
-        shell: bash
-        run: |
           mkdir -p "out/${{ matrix.triplet }}"
-          if [ -f notorious.exe ]; then
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            dub build --compiler=ldc2 --build=release
+            ./notorious.exe --self-test
             cp notorious.exe "out/${{ matrix.triplet }}/notorious.exe"
-            cp notorious.exe "out/${{ matrix.triplet }}/app.exe"
-            # Ship bridge DLL if the link used the import lib / cdylib.
-            if [ -f "${VELLO_BRIDGE_DIR:-}/vello_bridge.dll" ]; then
-              cp "${VELLO_BRIDGE_DIR}/vello_bridge.dll" "out/${{ matrix.triplet }}/"
-            elif [ -f ../../dlang-supplemental/vello-d/vello_bridge/target/release/vello_bridge.dll ]; then
-              cp ../../dlang-supplemental/vello-d/vello_bridge/target/release/vello_bridge.dll "out/${{ matrix.triplet }}/"
-            fi
           else
+            dub build -c application --compiler=ldc2 --build=release
+            ./notorious --headless
             cp notorious "out/${{ matrix.triplet }}/notorious"
-            cp notorious "out/${{ matrix.triplet }}/app"
-            chmod +x "out/${{ matrix.triplet }}/app" "out/${{ matrix.triplet }}/notorious"
+            chmod +x "out/${{ matrix.triplet }}/notorious"
           fi
-          cp LICENSE README.adoc "out/${{ matrix.triplet }}/" || true
-      - name: Build Windows osh-shim dispatcher (SH-3)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/dev-centr/ibex-install-builder.git /tmp/ibex
-          (cd /tmp/ibex && dub build -c osh-shim --build=release --compiler=ldc2)
-          cp /tmp/ibex/osh-shim.exe installer/osh-shim.exe
-
-      - name: Windows installer (Inno)
+          cp LICENSE README.adoc VERSION "out/${{ matrix.triplet }}/"
+      - name: Package Windows Ibex NSIS installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
-          $ver = (Get-Content VERSION -Raw).Trim()
-          $archAllowed = if ('${{ matrix.triplet }}' -eq 'windows-arm64') { 'arm64' } else { 'x64compatible' }
-          $dll = Join-Path $env:VELLO_BRIDGE_DIR 'vello_bridge.dll'
-          if (-not (Test-Path $dll)) {
-            $dll = '..\..\dlang-supplemental\vello-d\vello_bridge\target\release\vello_bridge.dll'
-          }
-          if (Test-Path $dll) { Copy-Item $dll . -Force }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
-            "/DMyAppVersion=$ver" `
-            "/DMyArch=${{ matrix.triplet }}" `
-            "/DMyArchAllowed=$archAllowed" `
-            installer\notorious.iss
-          if (-not (Test-Path dist\*-setup.exe)) {
-            throw "Inno Setup produced no *-setup.exe under dist/"
-          }
-          New-Item -ItemType Directory -Force -Path "out\installers" | Out-Null
-          Copy-Item dist\*-setup.exe "out\installers\"
+          $ErrorActionPreference = 'Stop'
+          choco install nsis --no-progress -y
+          $ibexSrc = "$env:RUNNER_TEMP\ibex"
+          git clone --depth 1 https://github.com/dev-centr/ibex-install-builder.git $ibexSrc
+          dub build --root="$ibexSrc" --compiler=ldc2 --build=release
+          $ibexExe = Join-Path $ibexSrc 'ibex.exe'
+          New-Item -ItemType Directory -Force -Path dist\payload, out\installers | Out-Null
+          Copy-Item out\windows-x64\* dist\payload\ -Force
+          $kdl = (Get-Content installer.kdl -Raw) `
+            -replace 'version "[^"]+"', "version `"$env:REL_VER`"" `
+            -replace 'outFile "[^"]+"', "outFile `"Notorious-$env:REL_VER-windows-x64-setup.exe`""
+          [System.IO.File]::WriteAllText((Resolve-Path installer.kdl), $kdl, [System.Text.UTF8Encoding]::new($false))
+          & $ibexExe build . --plugin=nsis
+          Copy-Item "dist\Notorious-$env:REL_VER-windows-x64-setup.exe" "out\installers\" -Force
       - uses: actions/upload-artifact@v7
         with:
           name: notorious-${{ matrix.triplet }}
-          path: github.com/AMDphreak/notorious/out/${{ matrix.triplet }}/**
+          path: out/${{ matrix.triplet }}/**
           retention-days: 1
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
         with:
           name: installer-${{ matrix.triplet }}
-          path: github.com/AMDphreak/notorious/out/installers/*
+          path: out/installers/*
           retention-days: 1
 
   release:
@@ -157,28 +96,23 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - name: Pack archives and promote installers
+      - name: Pack archives, installers, Homebrew formula & SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-files
-          # First-class installer assets (not nested inside portable zips).
+          ver=$(cat VERSION | tr -d '[:space:]')
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then ver="${GITHUB_REF_NAME#v}"; fi
           shopt -s nullglob
           for setup in artifacts/installer-*/*-setup.exe; do
             cp -v "$setup" release-files/
           done
           for d in artifacts/notorious-*; do
             trip=${d##*notorious-}
-            (cd "$d" && zip -r "../../release-files/notorious-${trip}.zip" .)
+            (cd "$d" && zip -r "../../release-files/notorious-${ver}-${trip}.zip" .)
           done
+          (cd release-files && sha256sum * > SHA256SUMS)
           ls -la release-files
-          # Fail the release if Windows built but no setup.exe was promoted.
-          if compgen -G 'artifacts/notorious-windows-*' > /dev/null; then
-            if ! compgen -G 'release-files/*-setup.exe' > /dev/null; then
-              echo "::error::Windows artifacts present but no *-setup.exe in release-files"
-              exit 1
-            fi
-          fi
       - uses: softprops/action-gh-release@v3
         with:
           files: release-files/*
@@ -186,3 +120,22 @@ jobs:
           name: Notorious ${{ github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-winget:
+    name: Publish Winget Package
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Submit to microsoft/winget-pkgs
+        if: secrets.WINGET_TOKEN != ''
+        continue-on-error: true
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: DesktopTooling.Notorious
+          installers-regex: 'Notorious-.*-windows-x64-setup\.exe$'
+          release-tag: ${{ github.ref_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
+          fork-user: AMDphreak

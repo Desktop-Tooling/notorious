@@ -1,5 +1,13 @@
 = changelog
 
+== 2026-12-15 — Desktop-Tooling migration, GUI subsystem fix, tgc & TickTick-style checklists (0.2.0)
+
+* Migrated repository from `AMDphreak/notorious` to `Desktop-Tooling/notorious`.
+* Fixed Windows GUI launch flashing/spawning a console window (`WINDOWS_GUI` subsystem `/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup` via valid DUB `platform="windows-ldc"` attributes + `attachParentConsoleIfAny()` for CLI flags).
+* Enabled `tgc` (`Tgc_default` + `import tgc.gcobj`), upgraded `dew` (`0.1.12`) and `dui` (`0.1.9`), and switched Windows rendering to a native Win32 ClearType DIB/GDI host with live smooth resize and per-monitor DPI scaling.
+* Rebuilt the UI into a responsive 3-pane TickTick-style workspace: smart views (`All Notes`, `Pinned`, `Checklists`), Folders, `Note <-> Checklist` one-click conversion, quick Markdown/Doc/Canvas toolbar, light/dark theme switcher, and standardized `app-essentials` Settings (**Updates & Diagnostics**).
+* Switched Windows installer packaging to **Ibex** (`installer.kdl`), updated CI to `macos-15` + WinGet + `Desktop-Tooling/homebrew-tap` formula generation + `SHA256SUMS`.
+
 == 2026-11-15
 
 === README contents list

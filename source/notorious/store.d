@@ -57,8 +57,30 @@ struct NoteStore
             {
             }
         }
-        out_.sort!((a, b) => a.updatedIso > b.updatedIso);
+        out_.sort!((a, b) {
+            if (a.pinned != b.pinned)
+                return a.pinned;
+            return a.updatedIso > b.updatedIso;
+        });
         return out_;
+    }
+
+    string[] foldersList() @safe
+    {
+        import std.algorithm : sort;
+        bool[string] seen;
+        seen["Inbox"] = true;
+        foreach (ref d; listAll())
+        {
+            if (d.folder.length)
+                seen[d.folder] = true;
+        }
+        string[] list;
+        foreach (k, _; seen)
+            if (k != "Inbox")
+                list ~= k;
+        list.sort();
+        return ["Inbox"] ~ list;
     }
 
     struct NoteMeta
@@ -104,7 +126,10 @@ struct NoteStore
         if (!q.length)
             return listAll();
         return listAll().filter!(n =>
-            n.title.toLower.canFind(q) || n.bodyText.toLower.canFind(q)
+            n.title.toLower.canFind(q)
+            || n.bodyText.toLower.canFind(q)
+            || n.folder.toLower.canFind(q)
+            || n.checklist.map!(c => c.text.toLower).joiner(" ").canFind(q)
             || n.canvasTexts.map!(c => c.text.toLower).joiner(" ").canFind(q)).array;
     }
 }
@@ -139,7 +164,24 @@ JSONValue docToJson(const ref NoteDoc doc) @safe
     JSONValue o;
     o["id"] = doc.id;
     o["title"] = doc.title;
+    o["folder"] = doc.folder.length ? doc.folder : "Inbox";
+    o["pinned"] = doc.pinned;
+    o["isChecklist"] = doc.isChecklist;
     o["mode"] = cast(string) doc.mode;
+    JSONValue[] tagsArr;
+    foreach (tg; doc.tags)
+        tagsArr ~= JSONValue(tg);
+    o["tags"] = tagsArr;
+    JSONValue[] chkArr;
+    foreach (it; doc.checklist)
+    {
+        JSONValue cj;
+        cj["id"] = it.id;
+        cj["text"] = it.text;
+        cj["done"] = it.done;
+        chkArr ~= cj;
+    }
+    o["checklist"] = chkArr;
     o["bodyText"] = doc.bodyText;
     o["lineEnding"] = cast(string) doc.lineEnding;
     o["encoding"] = cast(string) doc.encoding;
@@ -207,7 +249,30 @@ NoteDoc jsonToDoc(JSONValue j) @trusted
     NoteDoc d;
     d.id = j["id"].str;
     d.title = j["title"].str;
-    d.mode = j["mode"].str == "canvas" ? NoteMode.canvas : NoteMode.text;
+    if ("folder" in j && j["folder"].type == JSONType.string && j["folder"].str.length)
+        d.folder = j["folder"].str;
+    if ("pinned" in j && (j["pinned"].type == JSONType.true_ || j["pinned"].type == JSONType.false_))
+        d.pinned = j["pinned"].boolean;
+    if ("isChecklist" in j && (j["isChecklist"].type == JSONType.true_ || j["isChecklist"].type == JSONType.false_))
+        d.isChecklist = j["isChecklist"].boolean;
+    if ("tags" in j && j["tags"].type == JSONType.array)
+        foreach (tg; j["tags"].array)
+            if (tg.type == JSONType.string && tg.str.length)
+                d.tags ~= tg.str;
+    if ("checklist" in j && j["checklist"].type == JSONType.array)
+        foreach (it; j["checklist"].array)
+        {
+            ChecklistItem ci;
+            if ("id" in it)
+                ci.id = it["id"].str;
+            if ("text" in it)
+                ci.text = it["text"].str;
+            if ("done" in it)
+                ci.done = it["done"].boolean;
+            d.checklist ~= ci;
+        }
+    auto modeStr = ("mode" in j && j["mode"].type == JSONType.string) ? j["mode"].str : "text";
+    d.mode = modeStr == "canvas" ? NoteMode.canvas : (modeStr == "doc" ? NoteMode.doc : NoteMode.text);
     d.bodyText = j["bodyText"].str;
     if ("lineEnding" in j)
         d.lineEnding = cast(LineEnding) j["lineEnding"].str;
@@ -264,5 +329,7 @@ NoteDoc jsonToDoc(JSONValue j) @trusted
                 sh.label = s["label"].str;
             d.shapes ~= sh;
         }
+    if (modeStr == "doc")
+        d.mode = NoteMode.doc;
     return d;
 }

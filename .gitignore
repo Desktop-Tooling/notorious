@@ -6,6 +6,9 @@
 !CHANGELOG.adoc
 !AGENTS.md
 !dub.sdl
+!installer.kdl
+!packaging/
+!packaging/**
 !source/
 !source/**
 !assets/
