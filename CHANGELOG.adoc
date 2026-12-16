@@ -1,5 +1,9 @@
 = changelog
 
+== 2026-12-16 — Windows Ibex workspace clone & osh-shim CI build fix (0.2.2)
+
+* Cloned sibling `dlang-supplemental/kdl-d` alongside `dev-centr/ibex-install-builder` and built `-c osh-shim` before running `ibex build` on Windows Release CI.
+
 == 2026-12-15 — POSIX CI clipboard fix & Ibex root staging/shims (0.2.1)
 
 * Pinned `app-essentials` `74c87cc` (`std.process.Redirect` POSIX fix) so `ubuntu-latest` and `macos-15` unit tests compile cleanly.

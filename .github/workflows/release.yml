@@ -62,9 +62,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           choco install nsis --no-progress -y
-          $ibexSrc = "$env:RUNNER_TEMP\ibex"
+          $ibexWs  = Join-Path $env:RUNNER_TEMP 'ibex-ws'
+          $ibexSrc = Join-Path $ibexWs 'dev-centr\ibex-install-builder'
+          $kdlSrc  = Join-Path $ibexWs 'dlang-supplemental\kdl-d'
           git clone --depth 1 https://github.com/dev-centr/ibex-install-builder.git $ibexSrc
+          git clone --depth 1 https://github.com/dlang-supplemental/kdl-d.git $kdlSrc
           dub build --root="$ibexSrc" --compiler=ldc2 --build=release
+          dub build --root="$ibexSrc" -c osh-shim --compiler=ldc2 --build=release
           $ibexExe = Join-Path $ibexSrc 'ibex.exe'
           $stage = Join-Path $env:RUNNER_TEMP 'notorious-stage'
           New-Item -ItemType Directory -Force -Path $stage, out\installers | Out-Null
