@@ -1,23 +1,29 @@
 installer {
     name "Notorious"
-    version "0.2.0"
-    id "org.desktoptooling.Notorious"
+    version "0.2.1"
+    id "DesktopTooling.Notorious"
     publisher "Desktop-Tooling"
     description "Cross-platform desktop notes, checklists, and canvas studio"
     plugin "nsis"
     app-kind "gui"
-    exe "dist/payload/notorious.exe"
-    add-to-path false
+    exe "notorious.exe"
+    path-mode "shim"
+    shim-scope "user"
     extras {
         installDir "$LOCALAPPDATA\\Programs\\Notorious"
-        outFile "Notorious-0.2.0-windows-x64-setup.exe"
+        outFile "Notorious-0.2.1-windows-x64-setup.exe"
         productCode "{B9D412C2-4402-4E6D-9C30-8E224A0C2001}"
         requestExecutionLevel "user"
         upgradeCode "{74E22A11-9D31-41B0-A119-09234C8E7711}"
     }
     files {
-        file "dist/payload/notorious.exe"
-        file "dist/payload/LICENSE"
-        file "dist/payload/README.adoc"
+        file "notorious.exe"
+        file "LICENSE"
+        file "README.adoc"
+    }
+    shims {
+        shim "notorious" target="notorious.exe"
+        shim "note" target="notorious.exe"
+        shim "noto" target="notorious.exe"
     }
 }

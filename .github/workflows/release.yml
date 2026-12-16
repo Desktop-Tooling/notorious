@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag/version (e.g. 0.2.0)
+        description: Release tag/version (e.g. 0.2.1)
         required: false
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
           fi
           echo "$ver" > VERSION
           echo "REL_VER=$ver" >> "$GITHUB_ENV"
-      - name: Run unit tests & self-test
+      - name: Run unit tests
         run: dub test -c unittest --compiler=ldc2
       - name: Build release binary
         shell: bash
@@ -66,14 +66,15 @@ jobs:
           git clone --depth 1 https://github.com/dev-centr/ibex-install-builder.git $ibexSrc
           dub build --root="$ibexSrc" --compiler=ldc2 --build=release
           $ibexExe = Join-Path $ibexSrc 'ibex.exe'
-          New-Item -ItemType Directory -Force -Path dist\payload, out\installers | Out-Null
-          Copy-Item out\windows-x64\* dist\payload\ -Force
+          $stage = Join-Path $env:RUNNER_TEMP 'notorious-stage'
+          New-Item -ItemType Directory -Force -Path $stage, out\installers | Out-Null
+          Copy-Item out\windows-x64\* $stage\ -Force
           $kdl = (Get-Content installer.kdl -Raw) `
             -replace 'version "[^"]+"', "version `"$env:REL_VER`"" `
             -replace 'outFile "[^"]+"', "outFile `"Notorious-$env:REL_VER-windows-x64-setup.exe`""
-          [System.IO.File]::WriteAllText((Resolve-Path installer.kdl), $kdl, [System.Text.UTF8Encoding]::new($false))
-          & $ibexExe build . --plugin=nsis
-          Copy-Item "dist\Notorious-$env:REL_VER-windows-x64-setup.exe" "out\installers\" -Force
+          [System.IO.File]::WriteAllText((Join-Path $stage 'installer.kdl'), $kdl, [System.Text.UTF8Encoding]::new($false))
+          & $ibexExe build $stage --plugin=nsis
+          Copy-Item (Join-Path $stage "dist\Notorious-$env:REL_VER-windows-x64-setup.exe") "out\installers\" -Force
       - uses: actions/upload-artifact@v7
         with:
           name: notorious-${{ matrix.triplet }}
@@ -96,7 +97,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - name: Pack archives, installers, Homebrew formula & SHA256SUMS
+      - name: Pack archives, installers & SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
@@ -129,8 +130,19 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check WINGET_TOKEN
+        id: gate
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "${WINGET_TOKEN:-}" ]; then
+            echo "::warning::WINGET_TOKEN secret missing — skipping winget update."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Submit to microsoft/winget-pkgs
-        if: secrets.WINGET_TOKEN != ''
+        if: steps.gate.outputs.ok == 'true'
         continue-on-error: true
         uses: vedantmgoyal9/winget-releaser@v2
         with:
