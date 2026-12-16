@@ -1,5 +1,10 @@
 = changelog
 
+== 2026-12-16 — Agent-drivable CLI + Skill (`--json` CRUD, checklists & sticky launch) (0.3.1)
+
+* Added full agent-drivable FreeCLI commands in `notorious.exe` (`list`, `get`, `search`, `create`, `update`, `delete`, `checklist add|toggle|remove|to-checklist|to-note`, `folders`, `open`, `help`) with `--json` structured output and `--body -` stdin support.
+* Added `help.sdl` and `skills/notorious/SKILL.md` so coding agents drive Notorious directly through `notorious` / `note` CLI + `--json` with zero MCP server overhead.
+
 == 2026-12-16 — Logo, edgeless window, tray daemon, frameless sticky notes & search keywords (0.3.0)
 
 * Designed and embedded the Notorious SVG & multi-size `.ico` logo (`assets/icons/notorious-{glyph,mark,glyph-mono}.svg`, `notorious.ico`, `notorious.res`) in the title bar, taskbar, Start Menu, and system tray.

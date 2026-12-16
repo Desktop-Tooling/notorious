@@ -15,3 +15,4 @@ public import notorious.about;
 public import notorious.sticky_ui;
 public import notorious.debug_dump;
 public import notorious.host;
+public import notorious.cli;

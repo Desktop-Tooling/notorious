@@ -13,6 +13,26 @@ int main(string[] args)
 {
     attachParentConsoleIfAny();
 
+    if (args.length >= 2 && isCliSubcommand(args[1]))
+    {
+        auto store = NoteStore.openDefault();
+        store.ensureSeed();
+        string openId;
+        auto code = dispatchCli(store, args, openId);
+        if (!openId.length)
+            return code;
+        version (NotoriousWindowed)
+        {
+            runWindowedApp(store, openId);
+            return 0;
+        }
+        else
+        {
+            runHeadlessCatalog(store);
+            return 0;
+        }
+    }
+
     bool showVersion;
     bool headlessDemo;
     bool selfTest;

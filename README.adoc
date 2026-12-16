@@ -55,6 +55,19 @@ Clipboard:
 
 Defaults favor code-friendly files: UTF-8 and LF line endings.
 
+== CLI & Agent Skill (`--json`)
+
+Drive Notorious directly from coding agents or terminal scripts (`notorious`, `note`, or `noto` + `skills/notorious/SKILL.md` — no MCP server needed):
+
+[source,powershell]
+----
+notorious list --json
+notorious create --title "Release" --folder Work --checklist --json
+notorious checklist "Release" add "Tag v0.3.1" --json
+notorious search "release" --json
+notorious open "Release"
+----
+
 == Build
 
 [source,bash]

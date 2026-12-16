@@ -486,7 +486,7 @@ int runSelfTest(ref NoteStore store) @trusted
 
 version (NotoriousWindowed)
 {
-    void runWindowedApp(ref NoteStore store) @trusted
+    void runWindowedApp(ref NoteStore store, string initialOpenId = "") @trusted
     {
         version (Windows)
         {
@@ -496,6 +496,8 @@ version (NotoriousWindowed)
             session.store = store;
             session.isDark = systemPrefersDark();
             wireCatalog(session);
+            if (initialOpenId.length)
+                openEditor(session, initialOpenId);
 
             DuiApp app;
             bindAllSession(app, session);
@@ -533,6 +535,14 @@ version (NotoriousWindowed)
 
             if (!win.create("Notorious — " ~ appVersion, 1180, 760))
                 return;
+            if (initialOpenId.length && session.onOpenSticky !is null)
+            {
+                try
+                    session.onOpenSticky(store.load(initialOpenId));
+                catch (Exception)
+                {
+                }
+            }
             win.onKeyPre = (KeyEvent ev) @safe {
                 if (sp.screen == Screen.workspace || sp.screen == Screen.editor)
                 {

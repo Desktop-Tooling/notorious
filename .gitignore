@@ -6,7 +6,10 @@
 !CHANGELOG.adoc
 !AGENTS.md
 !dub.sdl
+!help.sdl
 !installer.kdl
+!skills/
+!skills/**
 !packaging/
 !packaging/**
 !source/
