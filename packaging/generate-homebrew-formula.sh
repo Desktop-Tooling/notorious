@@ -9,7 +9,7 @@ SHA_LINUX_X64=$(awk '/linux-x64\.zip$/ {print $1}' "$SUMS_FILE" | head -n1 || tr
 
 cat <<EOF
 class Notorious < Formula
-  desc "Cross-platform desktop notes, checklists, and canvas studio"
+  desc "Sticky notes, notepad, checklists, and canvas studio"
   homepage "https://github.com/Desktop-Tooling/notorious"
   version "${VER}"
   license "BSL-1.0"
@@ -30,6 +30,7 @@ class Notorious < Formula
 
   def install
     bin.install "notorious"
+    prefix.install "Info.plist" if File.exist?("Info.plist")
     prefix.install "LICENSE" if File.exist?("LICENSE")
     prefix.install "README.adoc" if File.exist?("README.adoc")
   end

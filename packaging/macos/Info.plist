@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Notorious</string>
+    <key>CFBundleDisplayName</key>
+    <string>Notorious</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.desktop-tooling.notorious</string>
+    <key>CFBundleExecutable</key>
+    <string>notorious</string>
+    <key>CFBundleVersion</key>
+    <string>0.3.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.3.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>MDItemKeywords</key>
+    <array>
+        <string>Notorious</string>
+        <string>note</string>
+        <string>notes</string>
+        <string>notepad</string>
+        <string>sticky</string>
+        <string>sticky notes</string>
+        <string>checklist</string>
+    </array>
+</dict>
+</plist>

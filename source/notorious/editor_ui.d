@@ -30,6 +30,7 @@ struct EditorState
     void delegate() @safe onBack;
     void delegate() @safe onSaved;
     void delegate(string deletedId) @safe onDeleted;
+    void delegate(NoteDoc doc) @safe onPopOutSticky;
 }
 
 void syncFromDoc(ref EditorState st) @safe
@@ -269,6 +270,11 @@ Widget buildEditor(ref EditorState st) @trusted
                 st.doc.isChecklist ? ButtonVariant.accent : ButtonVariant.secondary,
                 () @safe { toggleChecklistConversion(st); }),
             StyledButton("Bg Color", ButtonVariant.bordered, () @safe { cycleBackground(st); }),
+            StyledButton("Pop out sticky", ButtonVariant.secondary, () @safe {
+                saveNote(st);
+                if (st.onPopOutSticky !is null)
+                    st.onPopOutSticky(st.doc);
+            }),
             StyledButton("Copy HTML", ButtonVariant.secondary, () @safe { copyAsHtml(st); }),
             StyledButton("Copy as…", ButtonVariant.secondary, () @safe {
                 syncToDoc(st);
@@ -288,7 +294,7 @@ Widget buildEditor(ref EditorState st) @trusted
         [
             "Plain", "Doc", "Canvas",
             st.doc.isChecklist ? "Convert -> Note" : "Convert -> Checklist",
-            "Bg Color", "Copy HTML", "Copy as…", "Delete"
+            "Bg Color", "Pop out sticky", "Copy HTML", "Copy as…", "Delete"
         ],
         edPaneW
     );

@@ -13,6 +13,7 @@ ifdef::env-github[]
 <a href="https://github.com/Desktop-Tooling/notorious/issues"><img src="https://img.shields.io/github/issues/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="Issues"></a>
 <a href="https://github.com/Desktop-Tooling/notorious/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Desktop-Tooling/notorious.svg?style=for-the-badge" alt="License"></a>
 <br />
+<img src="assets/icons/notorious-mark.svg" alt="Notorious logo" width="84" height="84" />
 <h3 align="center">Notorious</h3>
 <p align="center">
 TickTick-inspired desktop notes, checklists &amp; canvas studio — folders, pins, note↔checklist conversion, Markdown/HTML clipboard.<br />

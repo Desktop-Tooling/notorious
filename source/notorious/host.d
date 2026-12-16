@@ -16,6 +16,7 @@ import notorious.model;
 import notorious.catalog_ui;
 import notorious.editor_ui;
 import notorious.about;
+import notorious.sticky_ui;
 import notorious.debug_dump;
 
 enum Screen : ubyte
@@ -41,6 +42,8 @@ struct AppSession
     State!string updFeedback = State!string("");
     State!int tick = State!int(0);
     bool isDark;
+    void delegate() @safe onHideMain;
+    void delegate(NoteDoc) @safe onOpenSticky;
 }
 
 private void initEssentials(ref AppSession s) @trusted
@@ -86,6 +89,10 @@ void wireCatalog(ref AppSession s) @trusted
     s.editor.onSaved = () @safe {
         s.catalog.selectedId = s.editor.doc.id;
         s.tick = s.tick.value + 1;
+    };
+    s.editor.onPopOutSticky = (NoteDoc d) @safe {
+        if (s.onOpenSticky !is null)
+            s.onOpenSticky(d);
     };
     s.editor.onDeleted = (string deletedId) @safe {
         auto rest = s.store.listAll();
@@ -227,13 +234,13 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
 
     auto sp = &s;
     auto ap = &app;
-    auto topBar = WindowTitleBar(
-        WindowChromeMode.native_,
-        [
+    // Edgeless draggable top bar with logo, zero minimize/maximize chrome, and Close-to-Tray Hide
+    auto topBar = hintSurface(
+        HStack(
+            VectorIcon(&iconNotoriousGlyph, 20),
             Label("Notorious", LabelStyle.title3),
-            Label("Notes · Checklists · Canvas", LabelStyle.caption),
-        ],
-        [
+            Label("Notes · Sticky · Checklists", LabelStyle.caption),
+            Spacer().windowDragRegion(true),
             StyledButton("+ Note", ButtonVariant.accent, () @safe {
                 if (sp.catalog.onNew !is null)
                     sp.catalog.onNew();
@@ -241,6 +248,14 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
             StyledButton("+ Checklist", ButtonVariant.secondary, () @safe {
                 if (sp.catalog.onNewChecklist !is null)
                     sp.catalog.onNewChecklist();
+            }),
+            StyledButton("+ Sticky", ButtonVariant.bordered, () @safe {
+                auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
+                auto n = newNote("Sticky Note", folder, false);
+                sp.store.save(n);
+                if (sp.onOpenSticky !is null)
+                    sp.onOpenSticky(n);
+                sp.tick = sp.tick.value + 1;
             }),
             VectorIconButton(s.isDark ? &iconSun : &iconMoon, () @safe {
                 sp.isDark = !sp.isDark;
@@ -251,10 +266,18 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
                 sp.screen = Screen.settings;
                 sp.tick = sp.tick.value + 1;
             }),
-        ],
-        WindowControlActions.init,
-        42f
-    );
+            StyledButton("Hide", ButtonVariant.plain, () @safe {
+                if (sp.onHideMain !is null)
+                    sp.onHideMain();
+            }),
+        )
+            .spacing(6)
+            .paddingXY(10, 6)
+            .width(Length.percent(100))
+            .height(44f)
+            .alignItems(AlignItems.Center)
+            .windowDragRegion(true),
+        SurfaceRole.titleBar, false);
 
     auto sidebar = buildSidebarPane(s.catalog,
         s.screen == Screen.settings, s.screen == Screen.about, s.screen == Screen.help_);
@@ -427,6 +450,36 @@ int runSelfTest(ref NoteStore store) @trusted
     session.isDark = true;
     app.theme.setMode(ThemeMode.dark);
     checkScreen("Workspace Dark Theme (900x600)", 900, 600);
+
+    // Audit standalone frameless sticky note UI
+    {
+        StickySession stickySt;
+        initStickyFromDoc(stickySt, store, session.editor.doc);
+        DuiApp stickyApp;
+        stickyApp.theme.reset(ThemeMode.light);
+        bindStickyStates(stickyApp, stickySt);
+        auto stp = &stickySt;
+        auto sap = &stickyApp;
+        stickyApp.init((ref UiBuilder ui) @trusted { return buildStickyRoot(*stp, *sap); },
+            new SoftwareBackend(340, 360));
+        stickyApp.dew.resize(340, 360);
+        stickyApp.rebuild();
+        fixIntrinsicSizes(stickyApp.dew.ui.store, stickyApp.dew.root);
+        layoutTree(stickyApp.dew.ui.store, stickyApp.dew.root, 340, 360);
+        stickyApp.markLayoutValid();
+        stickyApp.frame(0);
+        auto sIssues = auditLayout(stickyApp.dew.ui.store, stickyApp.dew.root, stickyApp.dew.list);
+        if (sIssues.length)
+        {
+            issueCount += cast(int) sIssues.length;
+            writeln("LAYOUT ISSUE (", sIssues.length, ") on Sticky Note Window (340x360)");
+            foreach (ref iss; sIssues)
+                writeln("  ", iss.kind, ": ", iss.detail, " text=\"", iss.text, "\"");
+        }
+        else
+            writeln("ok    Sticky Note Window (340x360) (", stickyApp.dew.ui.store.length, " nodes)");
+    }
+
     writeln("Self-test summary: ", issueCount, " layout issue(s)");
     return issueCount == 0 ? 0 : 1;
 }
@@ -437,7 +490,7 @@ version (NotoriousWindowed)
     {
         version (Windows)
         {
-            import notorious.win32_host : Win32HostWindow, systemPrefersDark;
+            import notorious.win32_host : Win32HostWindow, systemPrefersDark, openOrFocusStickyWindow;
 
             AppSession session;
             session.store = store;
@@ -452,6 +505,32 @@ version (NotoriousWindowed)
             app.theme.reset(session.isDark ? ThemeMode.dark : ThemeMode.light);
 
             auto win = new Win32HostWindow(&app);
+            session.onHideMain = () @trusted { win.hideMainToTray(); };
+            session.onOpenSticky = (NoteDoc doc) @trusted {
+                openOrFocusStickyWindow(
+                    sp.store, doc,
+                    () @trusted {
+                        sp.tick = sp.tick.value + 1;
+                        ap.requestRebuild();
+                        win.invalidate();
+                    },
+                    (string id) @trusted {
+                        openEditor(*sp, id);
+                        ap.requestRebuild();
+                        win.invalidate();
+                    });
+            };
+            win.onBeforeHide = () @safe { saveNote(sp.editor); };
+            win.onNewStickyFromTray = () @trusted {
+                auto n = newNote("Sticky Note", "Inbox", false);
+                sp.store.save(n);
+                if (sp.onOpenSticky !is null)
+                    sp.onOpenSticky(n);
+                sp.tick = sp.tick.value + 1;
+                ap.requestRebuild();
+                win.invalidate();
+            };
+
             if (!win.create("Notorious — " ~ appVersion, 1180, 760))
                 return;
             win.onKeyPre = (KeyEvent ev) @safe {

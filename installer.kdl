@@ -1,6 +1,6 @@
 installer {
     name "Notorious"
-    version "0.2.2"
+    version "0.3.0"
     id "DesktopTooling.Notorious"
     publisher "Desktop-Tooling"
     description "Cross-platform desktop notes, checklists, and canvas studio"
@@ -11,13 +11,16 @@ installer {
     shim-scope "user"
     extras {
         installDir "$LOCALAPPDATA\\Programs\\Notorious"
-        outFile "Notorious-0.2.2-windows-x64-setup.exe"
+        outFile "Notorious-0.3.0-windows-x64-setup.exe"
+        startMenuName "Notorious - Sticky Notes & Notepad"
+        startMenuComment "Sticky notes, notepad, checklists, and canvas studio"
         productCode "{B9D412C2-4402-4E6D-9C30-8E224A0C2001}"
         requestExecutionLevel "user"
         upgradeCode "{74E22A11-9D31-41B0-A119-09234C8E7711}"
     }
     files {
         file "notorious.exe"
+        file "notorious.ico"
         file "LICENSE"
         file "README.adoc"
     }

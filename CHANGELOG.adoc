@@ -1,5 +1,12 @@
 = changelog
 
+== 2026-12-16 — Logo, edgeless window, tray daemon, frameless sticky notes & search keywords (0.3.0)
+
+* Designed and embedded the Notorious SVG & multi-size `.ico` logo (`assets/icons/notorious-{glyph,mark,glyph-mono}.svg`, `notorious.ico`, `notorious.res`) in the title bar, taskbar, Start Menu, and system tray.
+* Upgraded Windows desktop UI to an edgeless (rimless DWM rounded) main window with no min/max buttons and a `Hide` control that hides the main window & taskbar icon into the Windows System Tray (`Show Notorious`, `New Sticky Note`, `Bring Sticky Notes to Front`, `Quit Notorious`) while keeping opened Sticky Note windows alive.
+* Added independent frameless pop-out Sticky Note windows (`WS_EX_TOOLWINDOW | WS_POPUP`) with zero X/min/max buttons, top drag strip, color cycling, checklist toggling, `Ctrl+W`/`Escape` close, and right-click context menu.
+* Added Start Menu shortcut metadata (`Notorious - Sticky Notes & Notepad`) and macOS `Info.plist` `MDItemKeywords` (`note`, `notepad`, `sticky`, `checklist`) for OS search discovery.
+
 == 2026-12-16 — Windows Ibex workspace clone & osh-shim CI build fix (0.2.2)
 
 * Cloned sibling `dlang-supplemental/kdl-d` alongside `dev-centr/ibex-install-builder` and built `-c osh-shim` before running `ibex build` on Windows Release CI.

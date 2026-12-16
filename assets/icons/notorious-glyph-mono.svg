@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Notorious mono glyph - single evenodd path, inherits currentColor.
+  Shares exact silhouette with notorious-glyph.svg and notorious-mark.svg:
+  tilted back sheet, front sticky note with knocked-out fountain nib + pen stroke,
+  and separated bottom-right curled corner flap.
+-->
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 96 96"
+     width="96" height="96"
+     fill="currentColor"
+     role="img"
+     aria-label="Notorious">
+  <title>Notorious</title>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="
+    M 12.99 14.65
+    L 61.09 5.30
+    A 8 8 0 0 1 70.47 11.63
+    L 70.83 13.50
+    H 28.50
+    A 14 14 0 0 0 14.50 27.50
+    V 61.92
+    A 8 8 0 0 1 13.53 59.37
+    L 6.66 24.03
+    A 8 8 0 0 1 12.99 14.65 Z
+
+    M 28.5 19
+    H 81.5
+    A 8.5 8.5 0 0 1 90 27.5
+    V 61
+    H 60
+    V 91
+    H 28.5
+    A 8.5 8.5 0 0 1 20 82.5
+    V 27.5
+    A 8.5 8.5 0 0 1 28.5 19 Z
+
+    M 65 91
+    Q 64 81 65 73
+    Q 65 66 72 66
+    Q 81 65 90 66
+    Q 77 77 65 91 Z
+
+    M 42.89 61.11
+    C 51.35 58.34 60.35 56.84 67.02 53.77
+    L 70.77 42.53
+    L 61.47 33.23
+    L 50.23 36.98
+    C 47.16 43.65 45.66 52.65 42.89 61.11 Z
+
+    M 57.50 43.00
+    A 3.50 3.50 0 1 0 57.50 50.00
+    A 3.50 3.50 0 1 0 57.50 43.00 Z
+
+    M 74.74 40.05
+    L 63.95 29.26
+    Q 62.80 28.11 63.95 26.96
+    L 66.24 24.67
+    Q 67.39 23.52 68.54 24.67
+    L 79.33 35.46
+    Q 80.48 36.61 79.33 37.76
+    L 77.04 40.05
+    Q 75.89 41.20 74.74 40.05 Z
+
+    M 30.8 72.8
+    C 37.5 69.0 46.0 68.6 55.2 70.6
+    A 2.6 2.6 0 0 1 54.2 75.7
+    C 46.2 74.0 38.8 74.4 33.2 77.6
+    A 2.6 2.6 0 0 1 30.8 72.8 Z"/>
+</svg>

@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Notorious glyph - isolated mark, transparent background, no app tile.
+  Overlapping warm amber sticky note with a curled bottom-right corner over a
+  tilted cream note sheet, accented by an obsidian ink fountain nib and stroke.
+  Geometry is shared with notorious-mark.svg and notorious-glyph-mono.svg.
+-->
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 96 96"
+     width="96" height="96"
+     role="img"
+     aria-label="Notorious">
+  <title>Notorious</title>
+  <defs>
+    <!-- back cream paper sheet -->
+    <linearGradient id="ng-cream" x1="10" y1="8" x2="72" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFDF6"/>
+      <stop offset="0.55" stop-color="#FFF8E6"/>
+      <stop offset="1" stop-color="#EFE2C1"/>
+    </linearGradient>
+
+    <!-- warm amber-gold sticky note body -->
+    <linearGradient id="ng-amber" x1="22" y1="19" x2="88" y2="89" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE17D"/>
+      <stop offset="0.34" stop-color="#F6BE3D"/>
+      <stop offset="0.82" stop-color="#ECA822"/>
+      <stop offset="1" stop-color="#D99012"/>
+    </linearGradient>
+
+    <!-- top sticky adhesive sheen -->
+    <linearGradient id="ng-sheen" x1="0" y1="19" x2="0" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF8E6" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFF8E6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- top-light / bottom-shade note bevel -->
+    <linearGradient id="ng-bevel" x1="20" y1="19" x2="88" y2="91" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF8E6" stop-opacity="0.72"/>
+      <stop offset="0.4" stop-color="#FFF8E6" stop-opacity="0"/>
+      <stop offset="0.72" stop-color="#D4880F" stop-opacity="0"/>
+      <stop offset="1" stop-color="#B06B06" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <!-- curled corner flap highlight -->
+    <linearGradient id="ng-flap" x1="65" y1="66" x2="84" y2="85" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF8E6"/>
+      <stop offset="0.44" stop-color="#FFE17D"/>
+      <stop offset="1" stop-color="#E49E1C"/>
+    </linearGradient>
+
+    <!-- obsidian ink slate for fountain nib and pen stroke -->
+    <linearGradient id="ng-ink" x1="30" y1="26" x2="76" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#222D3D"/>
+      <stop offset="0.55" stop-color="#18202C"/>
+      <stop offset="1" stop-color="#10161F"/>
+    </linearGradient>
+
+    <clipPath id="ng-back-clip">
+      <rect x="9.5" y="9.5" width="65" height="52" rx="8" transform="rotate(-11 42 35.5)"/>
+    </clipPath>
+
+    <clipPath id="ng-note-clip">
+      <path d="M 28.5 19 H 81.5 A 8.5 8.5 0 0 1 90 27.5 V 66 Q 77 77 65 91 H 28.5 A 8.5 8.5 0 0 1 20 82.5 V 27.5 A 8.5 8.5 0 0 1 28.5 19 Z"/>
+    </clipPath>
+  </defs>
+
+  <g id="notorious-glyph">
+    <!-- back cream sticky note sheet -->
+    <rect x="9.5" y="9.5" width="65" height="52" rx="8"
+          transform="rotate(-11 42 35.5)"
+          fill="url(#ng-cream)"
+          stroke="#C2B18E" stroke-opacity="0.52" stroke-width="1"/>
+
+    <!-- uniform paper elevation shadow cast onto back cream sheet -->
+    <g clip-path="url(#ng-back-clip)">
+      <path transform="translate(-1.6 -1.2)"
+            d="M 28.5 19 H 81.5 A 8.5 8.5 0 0 1 90 27.5 V 66 Q 77 77 65 91 H 28.5 A 8.5 8.5 0 0 1 20 82.5 V 27.5 A 8.5 8.5 0 0 1 28.5 19 Z"
+            fill="none" stroke="#18202C" stroke-opacity="0.08" stroke-width="6.5"/>
+      <path transform="translate(-0.8 -0.6)"
+            d="M 28.5 19 H 81.5 A 8.5 8.5 0 0 1 90 27.5 V 66 Q 77 77 65 91 H 28.5 A 8.5 8.5 0 0 1 20 82.5 V 27.5 A 8.5 8.5 0 0 1 28.5 19 Z"
+            fill="none" stroke="#18202C" stroke-opacity="0.16" stroke-width="2.6"/>
+    </g>
+
+    <!-- front warm amber sticky note -->
+    <path d="M 28.5 19 H 81.5 A 8.5 8.5 0 0 1 90 27.5 V 66 Q 77 77 65 91 H 28.5 A 8.5 8.5 0 0 1 20 82.5 V 27.5 A 8.5 8.5 0 0 1 28.5 19 Z"
+          fill="url(#ng-amber)"/>
+
+    <g clip-path="url(#ng-note-clip)">
+      <!-- top highlight sheen -->
+      <rect x="20" y="19" width="70" height="19" fill="url(#ng-sheen)"/>
+      <!-- seamless stepped shadow hugging the curled corner flap -->
+      <path d="M 65 91 Q 64 81 65 73 Q 65 66 72 66 Q 81 65 90 66 Q 77 77 65 91 Z"
+            fill="none" stroke="#B06B06" stroke-opacity="0.13" stroke-width="8.5" stroke-linejoin="round"/>
+      <path d="M 65 91 Q 64 81 65 73 Q 65 66 72 66 Q 81 65 90 66 Q 77 77 65 91 Z"
+            fill="none" stroke="#B06B06" stroke-opacity="0.22" stroke-width="4.5" stroke-linejoin="round"/>
+      <path d="M 65 91 Q 64 81 65 73 Q 65 66 72 66 Q 81 65 90 66 Q 77 77 65 91 Z"
+            fill="none" stroke="#9A5802" stroke-opacity="0.34" stroke-width="2.0" stroke-linejoin="round"/>
+    </g>
+
+    <!-- crisp outer note bevel -->
+    <path d="M 28.5 19.6 H 81.5 A 7.9 7.9 0 0 1 89.4 27.5 V 65.8 Q 76.6 76.6 64.8 90.4 H 28.5 A 7.9 7.9 0 0 1 20.6 82.5 V 27.5 A 7.9 7.9 0 0 1 28.5 19.6 Z"
+          fill="none" stroke="url(#ng-bevel)" stroke-width="1.2"/>
+
+    <!-- curled bottom-right corner flap -->
+    <path d="M 65 91 Q 64 81 65 73 Q 65 66 72 66 Q 81 65 90 66 Q 77 77 65 91 Z"
+          fill="url(#ng-flap)"
+          stroke="#D4880F" stroke-opacity="0.45" stroke-width="0.9" stroke-linejoin="round"/>
+    <!-- raised paper rim highlight along the curl lip -->
+    <path d="M 65.5 86.5 Q 64.9 79 65.6 73.2 Q 65.8 66.8 72.2 66.6 Q 79.5 66.1 86.5 66.4"
+          fill="none" stroke="#FFF8E6" stroke-opacity="0.82" stroke-width="1" stroke-linecap="round"/>
+
+    <!-- fountain pen nib (solid sharp tip, bold keyhole breather + slit) & collar -->
+    <g transform="translate(59.0 45.0) rotate(-135) scale(1.06)">
+      <path fill-rule="evenodd" clip-rule="evenodd" fill="url(#ng-ink)" d="
+        M 0 -21.5
+        C -3.8 -14.0 -8.8 -7.0 -11.2 -0.5
+        L -6.2 9.5
+        L 6.2 9.5
+        L 11.2 -0.5
+        C 8.8 -7.0 3.8 -14.0 0 -21.5 Z
+        M -1.3 -10.5 L -1.3 -4.9 A 3.3 3.3 0 1 0 1.3 -4.9 L 1.3 -10.5 A 1.3 1.3 0 0 0 -1.3 -10.5 Z"/>
+      <rect x="-7.2" y="13.8" width="14.4" height="4.6" rx="1.6" fill="url(#ng-ink)"/>
+      <!-- crisp collar highlight line -->
+      <rect x="-5.8" y="14.5" width="11.6" height="0.9" rx="0.45" fill="#FFF8E6" opacity="0.22"/>
+    </g>
+
+    <!-- sweeping calligraphic ink pen-stroke -->
+    <path fill="url(#ng-ink)" d="
+      M 30.8 72.8
+      C 37.5 69.0 46.0 68.6 55.2 70.6
+      A 2.6 2.6 0 0 1 54.2 75.7
+      C 46.2 74.0 38.8 74.4 33.2 77.6
+      A 2.6 2.6 0 0 1 30.8 72.8 Z"/>
+  </g>
+</svg>

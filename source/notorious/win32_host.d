@@ -1,7 +1,8 @@
 /**
  * Native Win32 ClearType DIB/GDI host for Notorious (`WINDOWS_GUI` subsystem,
- * zero console flash, live smooth resize, DPI scaling, cached GDI text metrics,
- * and ScrollView thumb overlays).
+ * zero console flash, edgeless rimless main window with hidden min/max,
+ * Windows system tray persistence, independent frameless Sticky Note windows,
+ * live smooth resize, DPI scaling, cached GDI text metrics, and scrollbars).
  */
 module notorious.win32_host;
 
@@ -10,32 +11,183 @@ version (Windows):
 import core.sys.windows.windows;
 import core.sync.mutex : Mutex;
 import std.algorithm : max, min;
+import std.file : exists, thisExePath;
 import std.math : ceil, sqrt;
+import std.path : buildPath, dirName;
 import std.utf : toUTF16, toUTF16z;
 
 import dew;
 import dui;
+import notorious.model;
+import notorious.store;
+import notorious.sticky_ui;
 import notorious.ui_kit;
 
+private enum UINT WM_NCCALCSIZE_ = 0x0083;
+private enum UINT WM_NCHITTEST_ = 0x0084;
+private enum UINT WM_NCACTIVATE_ = 0x0086;
+private enum UINT WM_RBUTTONUP_ = 0x0205;
+private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
+private enum UINT WM_APP_TRAY = WM_APP + 2;
 private enum UINT_PTR TIMER_ANIM = 1;
 private enum UINT_PTR TIMER_TICK = 2;
 private enum int CLEARTYPE_NATURAL_QUALITY_ = 6;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
 
+private enum LRESULT HTCLIENT_ = 1;
+private enum LRESULT HTCAPTION_ = 2;
+private enum LRESULT HTLEFT_ = 10;
+private enum LRESULT HTRIGHT_ = 11;
+private enum LRESULT HTTOP_ = 12;
+private enum LRESULT HTTOPLEFT_ = 13;
+private enum LRESULT HTTOPRIGHT_ = 14;
+private enum LRESULT HTBOTTOM_ = 15;
+private enum LRESULT HTBOTTOMLEFT_ = 16;
+private enum LRESULT HTBOTTOMRIGHT_ = 17;
+private enum DWORD MONITOR_DEFAULTTONEAREST_ = 2;
+
+private enum UINT IMAGE_ICON_ = 1;
+private enum UINT LR_LOADFROMFILE_ = 0x0010;
+private enum UINT LR_DEFAULTSIZE_ = 0x0040;
+private enum UINT WM_SETICON_ = 0x0080;
+private enum WPARAM ICON_SMALL_ = 0;
+private enum WPARAM ICON_BIG_ = 1;
+private enum HWND HWND_TOPMOST_ = cast(HWND)-1;
+private enum HWND HWND_NOTOPMOST_ = cast(HWND)-2;
+
+private enum DWORD NIM_ADD_ = 0x00000000;
+private enum DWORD NIM_MODIFY_ = 0x00000001;
+private enum DWORD NIM_DELETE_ = 0x00000002;
+private enum UINT NIF_MESSAGE_ = 0x00000001;
+private enum UINT NIF_ICON_ = 0x00000002;
+private enum UINT NIF_TIP_ = 0x00000004;
+
+private enum UINT TPM_RETURNCMD_ = 0x0100;
+private enum UINT TPM_RIGHTBUTTON_ = 0x0002;
+private enum UINT MF_STRING_ = 0x0000;
+private enum UINT MF_SEPARATOR_ = 0x0800;
+private enum UINT MF_CHECKED_ = 0x0008;
+
+private enum UINT CMD_TRAY_SHOW = 1001;
+private enum UINT CMD_TRAY_NEW_STICKY = 1002;
+private enum UINT CMD_TRAY_SHOW_STICKIES = 1003;
+private enum UINT CMD_TRAY_QUIT = 1004;
+
+private enum UINT CMD_STICKY_SAVE = 2001;
+private enum UINT CMD_STICKY_OPEN_MAIN = 2002;
+private enum UINT CMD_STICKY_TOPMOST = 2003;
+private enum UINT CMD_STICKY_CLOSE = 2004;
+
+private struct MARGINS_
+{
+    int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight;
+}
+
+private struct MONITORINFO_
+{
+    DWORD cbSize;
+    RECT rcMonitor;
+    RECT rcWork;
+    DWORD dwFlags;
+}
+
+private struct NOTIFYICONDATAW_
+{
+    DWORD cbSize;
+    HWND hWnd;
+    UINT uID;
+    UINT uFlags;
+    UINT uCallbackMessage;
+    HICON hIcon;
+    wchar[128] szTip = 0;
+    DWORD dwState;
+    DWORD dwStateMask;
+    wchar[256] szInfo = 0;
+    UINT uTimeoutOrVersion;
+    wchar[64] szInfoTitle = 0;
+    DWORD dwInfoFlags;
+}
+
 pragma(lib, "user32");
 pragma(lib, "gdi32");
 pragma(lib, "advapi32");
+pragma(lib, "shell32");
 
 extern (Windows) nothrow @nogc
 {
     alias SetDpiCtxFn = BOOL function(HANDLE);
     alias GetDpiForWindowFn = UINT function(HWND);
+    alias DwmSetAttrFn = HRESULT function(HWND, DWORD, const(void)*, DWORD);
+    alias DwmExtendFrameFn = HRESULT function(HWND, const(MARGINS_)*);
     LONG RegGetValueW(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
     BOOL SetProcessDPIAware();
     ulong GetTickCount64();
+    HMONITOR MonitorFromWindow(HWND, DWORD);
+    BOOL GetMonitorInfoW(HMONITOR, MONITORINFO_*);
+    BOOL IsZoomed(HWND);
+    BOOL Shell_NotifyIconW(DWORD, NOTIFYICONDATAW_*);
+    HMENU CreatePopupMenu();
+    BOOL DestroyMenu(HMENU);
+    BOOL AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR);
+    int TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const(RECT)*);
+}
+
+private __gshared bool gDwmLoaded;
+private __gshared DwmSetAttrFn pDwmSetAttr;
+private __gshared DwmExtendFrameFn pDwmExtend;
+
+private void enableRimlessChrome(HWND hwnd) @trusted nothrow
+{
+    if (!gDwmLoaded)
+    {
+        gDwmLoaded = true;
+        auto dwm = LoadLibraryW("dwmapi.dll"w.ptr);
+        if (dwm !is null)
+        {
+            pDwmSetAttr = cast(DwmSetAttrFn) GetProcAddress(dwm, "DwmSetWindowAttribute");
+            pDwmExtend = cast(DwmExtendFrameFn) GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+        }
+    }
+    if (pDwmExtend !is null)
+    {
+        MARGINS_ m = MARGINS_(0, 0, 0, 1);
+        pDwmExtend(hwnd, &m);
+    }
+    if (pDwmSetAttr !is null)
+    {
+        DWORD roundPref = 2; // DWMWCP_ROUND
+        pDwmSetAttr(hwnd, 33, &roundPref, DWORD.sizeof);
+    }
+}
+
+private HICON loadNotoriousIcon(HINSTANCE hInst) @trusted nothrow
+{
+    try
+    {
+        const exeDir = dirName(thisExePath());
+        foreach (cand; [
+            buildPath(exeDir, "notorious.ico"),
+            buildPath(exeDir, "assets", "icons", "notorious.ico"),
+        ])
+        {
+            if (!exists(cand))
+                continue;
+            auto h = cast(HICON) LoadImageW(null, cand.toUTF16z, IMAGE_ICON_, 0, 0,
+                LR_LOADFROMFILE_ | LR_DEFAULTSIZE_);
+            if (h !is null)
+                return h;
+        }
+    }
+    catch (Exception)
+    {
+    }
+    auto res = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+    if (res !is null)
+        return res;
+    return LoadIconW(null, IDI_APPLICATION);
 }
 
 private struct NamedFontEntry
@@ -647,13 +799,58 @@ bool systemPrefersDark() @trusted nothrow
     return rc == ERROR_SUCCESS && value == 0;
 }
 
-private __gshared Win32HostWindow gWin32Host;
+private interface IWin32Handler
+{
+    LRESULT handleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) @trusted;
+}
 
-final class Win32HostWindow
+private __gshared IWin32Handler[HWND] gWindowMap;
+private __gshared IWin32Handler gCreatingHandler;
+private __gshared Win32HostWindow gWin32Host;
+private __gshared StickyHostWindow[string] gStickyWindows;
+private __gshared bool gMainClassRegistered;
+private __gshared bool gStickyClassRegistered;
+
+void bringStickyWindowsToFront() @trusted
+{
+    foreach (_, sw; gStickyWindows)
+    {
+        if (sw !is null && sw.hwnd !is null)
+        {
+            ShowWindow(sw.hwnd, SW_SHOW);
+            SetForegroundWindow(sw.hwnd);
+        }
+    }
+}
+
+void openOrFocusStickyWindow(ref NoteStore store, NoteDoc doc,
+    void delegate() @safe onSaved, void delegate(string id) @safe onOpenInMain) @trusted
+{
+    if (auto p = doc.id in gStickyWindows)
+    {
+        if (*p !is null && (*p).hwnd !is null)
+        {
+            ShowWindow((*p).hwnd, SW_SHOW);
+            SetForegroundWindow((*p).hwnd);
+            return;
+        }
+    }
+    auto sw = new StickyHostWindow(store, doc, onSaved, onOpenInMain);
+    if (sw.create())
+    {
+        gStickyWindows[doc.id] = sw;
+        sw.show();
+    }
+}
+
+final class Win32HostWindow : IWin32Handler
 {
     HWND hwnd;
     DuiApp* app;
     GdiBackend backend;
+    HICON appIcon;
+    bool trayRegistered;
+    bool quitting;
     float scale = 1.0f;
     float lastX = -1, lastY = -1;
     bool buttonHeld;
@@ -666,6 +863,8 @@ final class Win32HostWindow
     bool delegate(KeyEvent) @safe onKeyPre;
     void delegate() onTick;
     void delegate(bool dark) onSystemTheme;
+    void delegate() @safe onBeforeHide;
+    void delegate() @safe onNewStickyFromTray;
 
     this(DuiApp* appPtr) @trusted
     {
@@ -693,16 +892,21 @@ final class Win32HostWindow
         }
         installGdiTextMeasure();
         auto hInst = GetModuleHandleW(null);
-        WNDCLASSEXW wc;
-        wc.cbSize = WNDCLASSEXW.sizeof;
-        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
-        wc.lpfnWndProc = &wndProc;
-        wc.hInstance = hInst;
-        wc.hCursor = LoadCursorW(null, IDC_ARROW);
-        wc.hIcon = LoadIconW(null, IDI_APPLICATION);
-        wc.hIconSm = wc.hIcon;
-        wc.lpszClassName = "DesktopToolingNotoriousWnd"w.ptr;
-        RegisterClassExW(&wc);
+        appIcon = loadNotoriousIcon(hInst);
+        if (!gMainClassRegistered)
+        {
+            WNDCLASSEXW wc;
+            wc.cbSize = WNDCLASSEXW.sizeof;
+            wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+            wc.lpfnWndProc = &wndProc;
+            wc.hInstance = hInst;
+            wc.hCursor = LoadCursorW(null, IDC_ARROW);
+            wc.hIcon = appIcon;
+            wc.hIconSm = appIcon;
+            wc.lpszClassName = "DesktopToolingNotoriousWnd"w.ptr;
+            RegisterClassExW(&wc);
+            gMainClassRegistered = true;
+        }
 
         const sysScale = 1.0f;
         RECT wa;
@@ -711,18 +915,159 @@ final class Win32HostWindow
         const wh = min(cast(int)(logicalH * sysScale), wa.bottom - wa.top);
         const x = wa.left + (wa.right - wa.left - ww) / 2;
         const y = wa.top + (wa.bottom - wa.top - wh) / 2;
+        gCreatingHandler = this;
         hwnd = CreateWindowExW(0, "DesktopToolingNotoriousWnd"w.ptr, title.toUTF16z, WS_OVERLAPPEDWINDOW,
             x, y, ww, wh, null, null, hInst, null);
+        gCreatingHandler = null;
         if (hwnd is null)
             return false;
+        gWindowMap[hwnd] = this;
+        if (appIcon !is null)
+        {
+            SendMessageW(hwnd, WM_SETICON_, ICON_BIG_, cast(LPARAM) appIcon);
+            SendMessageW(hwnd, WM_SETICON_, ICON_SMALL_, cast(LPARAM) appIcon);
+        }
+        enableRimlessChrome(hwnd);
+        SetWindowPos(hwnd, null, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
         scale = dpiFor(hwnd) / 96.0f;
         gMeasureScale = effectiveScale();
         backend.overlayScale = effectiveScale();
         backend.overlays = () @trusted { return scrollThumbs(app.dew.ui.store); };
         app.dew.backend = backend;
         syncSize();
+        installTrayIcon();
         SetTimer(hwnd, TIMER_TICK, 500, null);
         return true;
+    }
+
+    private void installTrayIcon() @trusted nothrow
+    {
+        if (trayRegistered || hwnd is null)
+            return;
+        NOTIFYICONDATAW_ nid;
+        nid.cbSize = NOTIFYICONDATAW_.sizeof;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE_ | NIF_ICON_ | NIF_TIP_;
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = appIcon;
+        enum wstring tip = "Notorious - Sticky Notes & Notepad"w;
+        foreach (i, wc; tip)
+            if (i + 1 < nid.szTip.length)
+                nid.szTip[i] = wc;
+        trayRegistered = Shell_NotifyIconW(NIM_ADD_, &nid) != 0;
+    }
+
+    private void removeTrayIcon() @trusted nothrow
+    {
+        if (!trayRegistered || hwnd is null)
+            return;
+        NOTIFYICONDATAW_ nid;
+        nid.cbSize = NOTIFYICONDATAW_.sizeof;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE_, &nid);
+        trayRegistered = false;
+    }
+
+    void hideMainToTray() @trusted
+    {
+        if (onBeforeHide !is null)
+            onBeforeHide();
+        if (hwnd !is null)
+            ShowWindow(hwnd, SW_HIDE);
+    }
+
+    void restoreMainFromTray() @trusted
+    {
+        if (hwnd is null)
+            return;
+        ShowWindow(hwnd, SW_SHOW);
+        if (IsIconic(hwnd))
+            ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        invalidate();
+    }
+
+    void quitApplication() @trusted
+    {
+        quitting = true;
+        if (onBeforeHide !is null)
+            onBeforeHide();
+        removeTrayIcon();
+        foreach (sid, sw; gStickyWindows.dup)
+        {
+            if (sw !is null && sw.hwnd !is null)
+            {
+                saveStickyDoc(sw.session);
+                DestroyWindow(sw.hwnd);
+            }
+        }
+        if (hwnd !is null)
+            DestroyWindow(hwnd);
+    }
+
+    private void showTrayMenu() @trusted
+    {
+        auto menu = CreatePopupMenu();
+        if (menu is null)
+            return;
+        scope (exit)
+            DestroyMenu(menu);
+        AppendMenuW(menu, MF_STRING_, CMD_TRAY_SHOW, "Show Notorious"w.ptr);
+        AppendMenuW(menu, MF_STRING_, CMD_TRAY_NEW_STICKY, "New Sticky Note"w.ptr);
+        AppendMenuW(menu, MF_STRING_, CMD_TRAY_SHOW_STICKIES, "Bring Sticky Notes to Front"w.ptr);
+        AppendMenuW(menu, MF_SEPARATOR_, 0, null);
+        AppendMenuW(menu, MF_STRING_, CMD_TRAY_QUIT, "Quit Notorious"w.ptr);
+
+        POINT pt;
+        GetCursorPos(&pt);
+        SetForegroundWindow(hwnd);
+        const cmd = TrackPopupMenu(menu, TPM_RETURNCMD_ | TPM_RIGHTBUTTON_, pt.x, pt.y, 0, hwnd, null);
+        if (cmd == CMD_TRAY_SHOW)
+            restoreMainFromTray();
+        else if (cmd == CMD_TRAY_NEW_STICKY)
+        {
+            if (onNewStickyFromTray !is null)
+                onNewStickyFromTray();
+        }
+        else if (cmd == CMD_TRAY_SHOW_STICKIES)
+            bringStickyWindowsToFront();
+        else if (cmd == CMD_TRAY_QUIT)
+            quitApplication();
+    }
+
+    private LRESULT rimlessHitTest(LPARAM lp) @trusted
+    {
+        POINT pt = POINT(cast(short) LOWORD(lp), cast(short) HIWORD(lp));
+        RECT wr;
+        GetWindowRect(hwnd, &wr);
+        if (!IsZoomed(hwnd))
+        {
+            const border = max(5, cast(int)(6 * scale));
+            const left = pt.x < wr.left + border;
+            const right = pt.x >= wr.right - border;
+            const top = pt.y < wr.top + border;
+            const bottom = pt.y >= wr.bottom - border;
+            if (top && left) return HTTOPLEFT_;
+            if (top && right) return HTTOPRIGHT_;
+            if (bottom && left) return HTBOTTOMLEFT_;
+            if (bottom && right) return HTBOTTOMRIGHT_;
+            if (left) return HTLEFT_;
+            if (right) return HTRIGHT_;
+            if (top) return HTTOP_;
+            if (bottom) return HTBOTTOM_;
+        }
+        POINT cpt = pt;
+        ScreenToClient(hwnd, &cpt);
+        layoutForInput();
+        const eff = effectiveScale();
+        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, cpt.x / eff, cpt.y / eff);
+        if (role == HitTestRole.caption)
+            return HTCAPTION_;
+        return HTCLIENT_;
     }
 
     private static float dpiFor(HWND h) @trusted nothrow
@@ -948,10 +1293,43 @@ final class Win32HostWindow
         }
     }
 
+    LRESULT handleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) @trusted
+    {
+        return handle(msg, wp, lp);
+    }
+
     package LRESULT handle(UINT msg, WPARAM wp, LPARAM lp) @trusted
     {
         switch (msg)
         {
+        case WM_NCCALCSIZE_:
+            if (wp != 0)
+            {
+                if (IsZoomed(hwnd))
+                {
+                    auto p = cast(NCCALCSIZE_PARAMS*) lp;
+                    auto mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST_);
+                    MONITORINFO_ mi;
+                    mi.cbSize = MONITORINFO_.sizeof;
+                    if (mon !is null && GetMonitorInfoW(mon, &mi))
+                        p.rgrc[0] = mi.rcWork;
+                }
+                return 0;
+            }
+            break;
+        case WM_NCACTIVATE_:
+            return TRUE;
+        case WM_NCHITTEST_:
+            return rimlessHitTest(lp);
+        case WM_APP_TRAY:
+            {
+                const evt = LOWORD(lp);
+                if (evt == WM_LBUTTONUP || evt == WM_LBUTTONDBLCLK)
+                    restoreMainFromTray();
+                else if (evt == WM_RBUTTONUP_)
+                    showTrayMenu();
+            }
+            return 0;
         case WM_PAINT:
             paint();
             return 0;
@@ -1081,11 +1459,369 @@ final class Win32HostWindow
             }
             return 0;
         case WM_CLOSE:
+            if (!quitting)
+            {
+                hideMainToTray();
+                return 0;
+            }
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_TICK);
-            PostQuitMessage(0);
+            gWindowMap.remove(hwnd);
+            if (quitting)
+            {
+                removeTrayIcon();
+                PostQuitMessage(0);
+            }
+            return 0;
+        default:
+            break;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/// Independent frameless Sticky Note popup window:
+/// WS_EX_TOOLWINDOW (no taskbar clutter) + WS_POPUP | WS_THICKFRAME (edgeless),
+/// zero X/min/max buttons, live-synced with `NoteStore`.
+final class StickyHostWindow : IWin32Handler
+{
+    HWND hwnd;
+    DuiApp app;
+    GdiBackend backend;
+    StickySession session;
+    float scale = 1.0f;
+    float lastX = -1, lastY = -1;
+    bool buttonHeld;
+    int dispatchDepth;
+    ulong lastFrameTick;
+    wchar pendingHigh;
+
+    this(ref NoteStore store, NoteDoc doc,
+        void delegate() @safe onSavedCb, void delegate(string id) @safe onOpenInMainCb) @trusted
+    {
+        backend = new GdiBackend();
+        initStickyFromDoc(session, store, doc);
+        session.onSaved = onSavedCb;
+        session.onOpenInMain = onOpenInMainCb;
+        session.onRequestClose = () @trusted { closeSticky(); };
+        app.theme.reset(ThemeMode.light);
+        bindStickyStates(app, session);
+        auto sp = &session;
+        auto ap = &app;
+        app.init((ref UiBuilder ui) @trusted { return buildStickyRoot(*sp, *ap); }, null);
+    }
+
+    float effectiveScale() const @safe @nogc pure nothrow
+    {
+        const z = app.dew.userZoom > 0 ? app.dew.userZoom : 1.0f;
+        return scale * z;
+    }
+
+    bool create() @trusted
+    {
+        auto hInst = GetModuleHandleW(null);
+        if (!gStickyClassRegistered)
+        {
+            WNDCLASSEXW wc;
+            wc.cbSize = WNDCLASSEXW.sizeof;
+            wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+            wc.lpfnWndProc = &wndProc;
+            wc.hInstance = hInst;
+            wc.hCursor = LoadCursorW(null, IDC_ARROW);
+            wc.hIcon = loadNotoriousIcon(hInst);
+            wc.hIconSm = wc.hIcon;
+            wc.lpszClassName = "DesktopToolingNotoriousStickyWnd"w.ptr;
+            RegisterClassExW(&wc);
+            gStickyClassRegistered = true;
+        }
+
+        const w = 340;
+        const h = 360;
+        const stagger = cast(int)(gStickyWindows.length * 28);
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        const x = max(wa.left + 40, wa.right - w - 56 - stagger);
+        const y = min(wa.bottom - h - 40, wa.top + 72 + stagger);
+        gCreatingHandler = this;
+        hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            "DesktopToolingNotoriousStickyWnd"w.ptr,
+            (session.doc.title.length ? session.doc.title : "Sticky Note").toUTF16z,
+            WS_POPUP | WS_THICKFRAME,
+            x, y, w, h, null, null, hInst, null);
+        gCreatingHandler = null;
+        if (hwnd is null)
+            return false;
+        gWindowMap[hwnd] = this;
+        enableRimlessChrome(hwnd);
+        SetWindowPos(hwnd, null, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        scale = Win32HostWindow.dpiFor(hwnd) / 96.0f;
+        app.dew.backend = backend;
+        syncSize();
+        return true;
+    }
+
+    void syncSize() @trusted
+    {
+        if (hwnd is null)
+            return;
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        const pw = max(1, cr.right - cr.left);
+        const ph = max(1, cr.bottom - cr.top);
+        gMeasureScale = effectiveScale();
+        backend.overlayScale = effectiveScale();
+        app.dew.syncFromFramebuffer(pw, ph, ScaleFactor(scale, scale));
+        app.requestRebuild();
+    }
+
+    void invalidate() @trusted nothrow
+    {
+        if (hwnd !is null)
+            InvalidateRect(hwnd, null, FALSE);
+    }
+
+    void show() @trusted
+    {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        UpdateWindow(hwnd);
+    }
+
+    void closeSticky() @trusted
+    {
+        saveStickyDoc(session);
+        if (hwnd !is null)
+            DestroyWindow(hwnd);
+    }
+
+    private void showStickyMenu() @trusted
+    {
+        auto menu = CreatePopupMenu();
+        if (menu is null)
+            return;
+        scope (exit)
+            DestroyMenu(menu);
+        AppendMenuW(menu, MF_STRING_, CMD_STICKY_SAVE, "Save Sticky"w.ptr);
+        AppendMenuW(menu, MF_STRING_, CMD_STICKY_OPEN_MAIN, "Open in Notorious"w.ptr);
+        AppendMenuW(menu, MF_STRING_ | (session.alwaysOnTop ? MF_CHECKED_ : 0),
+            CMD_STICKY_TOPMOST, "Always on Top"w.ptr);
+        AppendMenuW(menu, MF_SEPARATOR_, 0, null);
+        AppendMenuW(menu, MF_STRING_, CMD_STICKY_CLOSE, "Close Sticky Window"w.ptr);
+
+        POINT pt;
+        GetCursorPos(&pt);
+        SetForegroundWindow(hwnd);
+        const cmd = TrackPopupMenu(menu, TPM_RETURNCMD_ | TPM_RIGHTBUTTON_, pt.x, pt.y, 0, hwnd, null);
+        if (cmd == CMD_STICKY_SAVE)
+            saveStickyDoc(session);
+        else if (cmd == CMD_STICKY_OPEN_MAIN)
+        {
+            saveStickyDoc(session);
+            if (gWin32Host !is null)
+                gWin32Host.restoreMainFromTray();
+            if (session.onOpenInMain !is null)
+                session.onOpenInMain(session.doc.id);
+        }
+        else if (cmd == CMD_STICKY_TOPMOST)
+        {
+            session.alwaysOnTop = !session.alwaysOnTop;
+            SetWindowPos(hwnd, session.alwaysOnTop ? HWND_TOPMOST_ : HWND_NOTOPMOST_,
+                0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        }
+        else if (cmd == CMD_STICKY_CLOSE)
+            closeSticky();
+    }
+
+    private void layoutForInput() @trusted
+    {
+        if (app.needsRebuild)
+        {
+            gMeasureScale = effectiveScale();
+            app.rebuild();
+            fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+            layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
+            if (clampScrollAreas(app.dew.ui.store))
+                layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
+            app.markLayoutValid();
+            if (lastX >= 0)
+                app.pointer(mouseMove(lastX, lastY));
+        }
+    }
+
+    private LRESULT rimlessHitTest(LPARAM lp) @trusted
+    {
+        POINT pt = POINT(cast(short) LOWORD(lp), cast(short) HIWORD(lp));
+        RECT wr;
+        GetWindowRect(hwnd, &wr);
+        const border = max(5, cast(int)(6 * scale));
+        const left = pt.x < wr.left + border;
+        const right = pt.x >= wr.right - border;
+        const top = pt.y < wr.top + border;
+        const bottom = pt.y >= wr.bottom - border;
+        if (top && left) return HTTOPLEFT_;
+        if (top && right) return HTTOPRIGHT_;
+        if (bottom && left) return HTBOTTOMLEFT_;
+        if (bottom && right) return HTBOTTOMRIGHT_;
+        if (left) return HTLEFT_;
+        if (right) return HTRIGHT_;
+        if (top) return HTTOP_;
+        if (bottom) return HTBOTTOM_;
+
+        POINT cpt = pt;
+        ScreenToClient(hwnd, &cpt);
+        layoutForInput();
+        const eff = effectiveScale();
+        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, cpt.x / eff, cpt.y / eff);
+        if (role == HitTestRole.caption)
+            return HTCAPTION_;
+        return HTCLIENT_;
+    }
+
+    LRESULT handleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) @trusted
+    {
+        switch (msg)
+        {
+        case WM_NCCALCSIZE_:
+            return wp != 0 ? 0 : DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCACTIVATE_:
+            return TRUE;
+        case WM_NCHITTEST_:
+            return rimlessHitTest(lp);
+        case WM_CONTEXTMENU_:
+        case WM_RBUTTONUP_:
+            showStickyMenu();
+            return 0;
+        case WM_PAINT:
+            {
+                PAINTSTRUCT ps;
+                auto dc = BeginPaint(hwnd, &ps);
+                scope (exit)
+                    EndPaint(hwnd, &ps);
+                layoutForInput();
+                const t = GetTickCount64();
+                lastFrameTick = t;
+                backend.clearColor = session.doc.background;
+                backend.target = dc;
+                app.frame(0);
+                backend.target = null;
+            }
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED)
+            {
+                syncSize();
+                invalidate();
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            {
+                const eff = effectiveScale();
+                lastX = cast(short) LOWORD(lp) / eff;
+                lastY = cast(short) HIWORD(lp) / eff;
+                layoutForInput();
+                app.pointer(mouseMove(lastX, lastY, buttonHeld));
+                if (app.needsRebuild)
+                    invalidate();
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+            SetCapture(hwnd);
+            buttonHeld = true;
+            {
+                const eff = effectiveScale();
+                layoutForInput();
+                dispatchDepth++;
+                scope (exit)
+                    dispatchDepth--;
+                app.pointer(mouseDown(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
+                saveStickyDoc(session);
+                invalidate();
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            ReleaseCapture();
+            buttonHeld = false;
+            {
+                const eff = effectiveScale();
+                layoutForInput();
+                dispatchDepth++;
+                scope (exit)
+                    dispatchDepth--;
+                app.pointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
+                saveStickyDoc(session);
+                invalidate();
+            }
+            return 0;
+        case WM_KEYDOWN:
+            {
+                const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (wp == VK_ESCAPE || (ctrl && wp == 'W'))
+                {
+                    closeSticky();
+                    return 0;
+                }
+                if (ctrl && wp == 'S')
+                {
+                    saveStickyDoc(session);
+                    return 0;
+                }
+                auto name = Win32HostWindow.keyName(wp);
+                if (name !is null)
+                {
+                    KeyEvent ev;
+                    ev.key = name;
+                    ev.phase = KeyPhase.Down;
+                    ev.ctrl = ctrl;
+                    ev.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    app.key(ev);
+                    saveStickyDoc(session);
+                    invalidate();
+                    return 0;
+                }
+            }
+            break;
+        case WM_CHAR:
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0)
+                return 0;
+            {
+                const wc = cast(wchar) wp;
+                if (wc >= 0xD800 && wc < 0xDC00)
+                {
+                    pendingHigh = wc;
+                    return 0;
+                }
+                dchar c = wc;
+                if (wc >= 0xDC00 && wc < 0xE000 && pendingHigh)
+                {
+                    c = 0x10000 + ((pendingHigh - 0xD800) << 10) + (wc - 0xDC00);
+                    pendingHigh = 0;
+                }
+                if (c < 32 || c == 127)
+                    return 0;
+                import std.conv : to;
+                KeyEvent ev;
+                ev.key = to!string(c);
+                ev.phase = KeyPhase.Down;
+                app.key(ev);
+                saveStickyDoc(session);
+                invalidate();
+            }
+            return 0;
+        case WM_CLOSE:
+            closeSticky();
+            return 0;
+        case WM_DESTROY:
+            saveStickyDoc(session);
+            gWindowMap.remove(hwnd);
+            gStickyWindows.remove(session.doc.id);
+            hwnd = null;
             return 0;
         default:
             break;
@@ -1098,12 +1834,15 @@ private extern (Windows) LRESULT wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 {
     try
     {
-        auto host = gWin32Host;
-        if (host !is null && (host.hwnd is null || host.hwnd == hwnd))
+        if (auto p = hwnd in gWindowMap)
+            return (*p).handleMsg(hwnd, msg, wp, lp);
+        if (gCreatingHandler !is null)
         {
-            if (host.hwnd is null)
-                host.hwnd = hwnd;
-            return host.handle(msg, wp, lp);
+            if (auto mainH = cast(Win32HostWindow) gCreatingHandler)
+                mainH.hwnd = hwnd;
+            else if (auto stk = cast(StickyHostWindow) gCreatingHandler)
+                stk.hwnd = hwnd;
+            return gCreatingHandler.handleMsg(hwnd, msg, wp, lp);
         }
     }
     catch (Throwable)

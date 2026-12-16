@@ -49,11 +49,15 @@ jobs:
             dub build --compiler=ldc2 --build=release
             ./notorious.exe --self-test
             cp notorious.exe "out/${{ matrix.triplet }}/notorious.exe"
+            cp assets/icons/notorious.ico "out/${{ matrix.triplet }}/notorious.ico"
           else
             dub build -c application --compiler=ldc2 --build=release
             ./notorious --headless
             cp notorious "out/${{ matrix.triplet }}/notorious"
             chmod +x "out/${{ matrix.triplet }}/notorious"
+            if [[ "${RUNNER_OS}" == "macOS" ]]; then
+              cp packaging/macos/Info.plist "out/${{ matrix.triplet }}/Info.plist"
+            fi
           fi
           cp LICENSE README.adoc VERSION "out/${{ matrix.triplet }}/"
       - name: Package Windows Ibex NSIS installer
