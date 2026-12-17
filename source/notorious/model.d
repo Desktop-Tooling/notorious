@@ -85,6 +85,10 @@ struct NoteDoc
     LineEnding lineEnding = LineEnding.lf;
     TextEncoding encoding = TextEncoding.utf8;
     string updatedIso;
+    /// Freeform desktop position + Z-order for Notorious Table view (`NaN` = auto-place).
+    float tableX = float.nan;
+    float tableY = float.nan;
+    int tableZ = 0;
 }
 
 /// True when canvas still only has text blocks (safe to reverse to notepad).

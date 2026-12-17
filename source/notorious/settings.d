@@ -18,6 +18,7 @@ struct NotoriousSettings
     bool hasThemeOverride;
     bool isDark;
     string scrollbarStyle = "proximity";
+    string workspaceMode = "classic";
 }
 
 string defaultSettingsPath(string notesRoot) @safe
@@ -64,6 +65,12 @@ NotoriousSettings loadNotoriousSettings(string notesRoot) @trusted
             if (sb == "macos" || sb == "proximity")
                 s.scrollbarStyle = sb;
         }
+        if ("workspaceMode" in j && j["workspaceMode"].type == JSONType.string)
+        {
+            auto wm = j["workspaceMode"].str.strip.toLower;
+            if (wm == "classic" || wm == "grid" || wm == "table")
+                s.workspaceMode = wm;
+        }
         if ("customColors" in j && j["customColors"].type == JSONType.array)
         {
             foreach (c; j["customColors"].array)
@@ -100,6 +107,7 @@ void saveNotoriousSettings(string notesRoot, const ref NotoriousSettings s) @saf
     j["hasThemeOverride"] = JSONValue(s.hasThemeOverride);
     j["isDark"] = JSONValue(s.isDark);
     j["scrollbarStyle"] = JSONValue(s.scrollbarStyle);
+    j["workspaceMode"] = JSONValue(s.workspaceMode);
 
     JSONValue[] arr;
     foreach (c; s.customColors)

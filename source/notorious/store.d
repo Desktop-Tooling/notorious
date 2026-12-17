@@ -125,6 +125,27 @@ struct NoteStore
         invalidateCache();
     }
 
+    /// Persist Table coordinates/Z-order without mutating `updatedIso` or list sort timestamps.
+    void saveLayoutOnly(const ref NoteDoc doc) @safe
+    {
+        auto text = docToJson(doc).toPrettyString;
+        std.file.write(pathFor(doc.id), text);
+        if (cacheValid)
+        {
+            foreach (ref c; cachedDocs)
+            {
+                if (c.id == doc.id)
+                {
+                    c.tableX = doc.tableX;
+                    c.tableY = doc.tableY;
+                    c.tableZ = doc.tableZ;
+                    return;
+                }
+            }
+            invalidateCache();
+        }
+    }
+
     void remove(string id) @safe
     {
         auto p = pathFor(id);
@@ -175,6 +196,8 @@ NoteDoc loadFile(string path) @trusted
 
 JSONValue docToJson(const ref NoteDoc doc) @safe
 {
+    import std.math : isNaN;
+
     JSONValue o;
     o["id"] = doc.id;
     o["title"] = doc.title;
@@ -182,6 +205,12 @@ JSONValue docToJson(const ref NoteDoc doc) @safe
     o["pinned"] = doc.pinned;
     o["isChecklist"] = doc.isChecklist;
     o["mode"] = cast(string) doc.mode;
+    if (!isNaN(doc.tableX))
+        o["tableX"] = doc.tableX;
+    if (!isNaN(doc.tableY))
+        o["tableY"] = doc.tableY;
+    if (doc.tableZ != 0)
+        o["tableZ"] = doc.tableZ;
     JSONValue[] tagsArr;
     foreach (tg; doc.tags)
         tagsArr ~= JSONValue(tg);
@@ -345,5 +374,11 @@ NoteDoc jsonToDoc(JSONValue j) @trusted
         }
     if (modeStr == "doc")
         d.mode = NoteMode.doc;
+    if ("tableX" in j && (j["tableX"].type == JSONType.float_ || j["tableX"].type == JSONType.integer))
+        d.tableX = jsonFloat(j["tableX"]);
+    if ("tableY" in j && (j["tableY"].type == JSONType.float_ || j["tableY"].type == JSONType.integer))
+        d.tableY = jsonFloat(j["tableY"]);
+    if ("tableZ" in j && j["tableZ"].type == JSONType.integer)
+        d.tableZ = cast(int) j["tableZ"].integer;
     return d;
 }

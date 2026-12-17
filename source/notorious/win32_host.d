@@ -29,8 +29,12 @@ private enum UINT WM_NCACTIVATE_ = 0x0086;
 private enum UINT WM_RBUTTONUP_ = 0x0205;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
+private enum UINT WM_COPYDATA_ = 0x004A;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT WM_APP_TRAY = WM_APP + 2;
+private enum UINT WM_APP_ACTIVATE = WM_APP + 3;
+private enum ULONG_PTR COPYDATA_OPEN_NOTE = 0x4E4F5445;
+private enum DWORD ERROR_ALREADY_EXISTS_ = 183;
 private enum UINT_PTR TIMER_ANIM = 1;
 private enum UINT_PTR TIMER_TICK = 2;
 private enum int ANTIALIASED_QUALITY_ = 4;
@@ -113,6 +117,13 @@ private struct NOTIFYICONDATAW_
     DWORD dwInfoFlags;
 }
 
+private struct COPYDATASTRUCT_
+{
+    ULONG_PTR dwData;
+    DWORD cbData;
+    PVOID lpData;
+}
+
 pragma(lib, "user32");
 pragma(lib, "gdi32");
 pragma(lib, "advapi32");
@@ -136,6 +147,60 @@ extern (Windows) nothrow @nogc
     BOOL AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR);
     int TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const(RECT)*);
     int AddFontResourceExW(LPCWSTR, DWORD, PVOID);
+    HANDLE CreateMutexW(void*, BOOL, LPCWSTR);
+    BOOL AllowSetForegroundWindow(DWORD);
+}
+
+/// Process-wide Win32 named-mutex guard enforcing a single Notorious instance.
+struct SingleInstanceGuard
+{
+    HANDLE handle;
+    bool alreadyRunning;
+
+    void release() @trusted nothrow
+    {
+        if (handle !is null)
+        {
+            CloseHandle(handle);
+            handle = null;
+        }
+    }
+}
+
+/// Acquire the Notorious single-instance mutex; if already running, activate existing window (and forward `openNoteId`).
+SingleInstanceGuard acquireNotoriousSingleInstance(string openNoteId = null,
+    string mutexName = "Local\\DesktopTooling.Notorious.SingleInstance",
+    string windowClass = "DesktopToolingNotoriousWnd") @trusted
+{
+    SingleInstanceGuard g;
+    g.handle = CreateMutexW(null, FALSE, mutexName.toUTF16z);
+    if (g.handle !is null && GetLastError() == ERROR_ALREADY_EXISTS_)
+    {
+        g.alreadyRunning = true;
+        CloseHandle(g.handle);
+        g.handle = null;
+        if (windowClass.length)
+        {
+            auto existing = FindWindowW(windowClass.toUTF16z, null);
+            if (existing !is null)
+            {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(existing, &pid);
+                if (pid != 0)
+                    AllowSetForegroundWindow(pid);
+                if (openNoteId.length)
+                {
+                    COPYDATASTRUCT_ cds;
+                    cds.dwData = COPYDATA_OPEN_NOTE;
+                    cds.cbData = cast(DWORD) openNoteId.length;
+                    cds.lpData = cast(PVOID) openNoteId.ptr;
+                    SendMessageW(existing, WM_COPYDATA_, 0, cast(LPARAM) &cds);
+                }
+                PostMessageW(existing, WM_APP_ACTIVATE, 0, 0);
+            }
+        }
+    }
+    return g;
 }
 
 private __gshared bool gDwmLoaded;
@@ -1207,6 +1272,7 @@ final class Win32HostWindow : IWin32Handler
     void delegate(bool dark) onSystemTheme;
     void delegate() @safe onBeforeHide;
     void delegate() @safe onNewStickyFromTray;
+    void delegate(string openId) @trusted onActivateFromSecondInstance;
 
     this(DuiApp* appPtr) @trusted
     {
@@ -1736,6 +1802,24 @@ final class Win32HostWindow : IWin32Handler
                     showTrayMenu();
             }
             return 0;
+        case WM_APP_ACTIVATE:
+            restoreMainFromTray();
+            if (onActivateFromSecondInstance !is null)
+                onActivateFromSecondInstance(null);
+            return 0;
+        case WM_COPYDATA_:
+            {
+                auto cds = cast(const(COPYDATASTRUCT_)*) lp;
+                if (cds !is null && cds.dwData == COPYDATA_OPEN_NOTE && cds.cbData > 0 && cds.lpData !is null)
+                {
+                    auto slice = (cast(const(char)*) cds.lpData)[0 .. cds.cbData].idup;
+                    restoreMainFromTray();
+                    if (onActivateFromSecondInstance !is null)
+                        onActivateFromSecondInstance(slice);
+                    return TRUE;
+                }
+            }
+            break;
         case WM_PAINT:
             paint();
             return 0;
@@ -2405,4 +2489,17 @@ private extern (Windows) LRESULT wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     {
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+unittest
+{
+    auto name = "Local\\NotoriousUnitTest_" ~ __TIMESTAMP__;
+    auto g1 = acquireNotoriousSingleInstance(null, name, null);
+    assert(!g1.alreadyRunning && g1.handle !is null);
+    auto g2 = acquireNotoriousSingleInstance(null, name, null);
+    assert(g2.alreadyRunning && g2.handle is null);
+    g1.release();
+    auto g3 = acquireNotoriousSingleInstance(null, name, null);
+    assert(!g3.alreadyRunning && g3.handle !is null);
+    g3.release();
 }

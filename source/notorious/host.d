@@ -13,6 +13,7 @@ import dui.color_picker;
 import dui.deep_link : DeepLinkController;
 import dui.font_size_picker;
 import dui.icons_lucide;
+import dui.mode_toggle : ModeOption, ModeThroggle;
 import dui.scrollbar : ScrollbarStyle;
 import dui.split_button;
 import dui.split_pane;
@@ -24,6 +25,7 @@ import notorious.model;
 import notorious.settings;
 import notorious.store;
 import notorious.catalog_ui;
+import notorious.board_ui;
 import notorious.copy_as;
 import notorious.editor_ui;
 import notorious.about;
@@ -45,7 +47,9 @@ struct AppSession
     NoteStore store;
     NotoriousSettings settings;
     Screen screen = Screen.workspace;
+    WorkspaceMode workspaceMode = WorkspaceMode.classic;
     CatalogState catalog;
+    TableBoardState tableBoard;
     EditorState editor;
     AppEssentials essentials;
     DeepLinkController deepLink;
@@ -87,6 +91,7 @@ void wireCatalog(ref AppSession s) @trusted
 {
     s.catalog.store = &s.store;
     s.settings = loadNotoriousSettings(s.store.rootDir);
+    s.workspaceMode = parseWorkspaceMode(s.settings.workspaceMode);
     s.sidebarWidth = clamp(s.settings.sidebarWidth, 140f, 340f);
     s.catalogWidth = clamp(s.settings.catalogWidth, 220f, 520f);
     if (s.settings.hasThemeOverride)
@@ -128,6 +133,7 @@ void wireCatalog(ref AppSession s) @trusted
     };
     s.editor.onSaved = () @safe {
         sp.catalog.selectedId = sp.editor.doc.id;
+        sp.tableBoard.noteOrderCache = null;
         sp.tick = sp.tick.value + 1;
     };
     s.editor.onPopOutSticky = (NoteDoc d) @safe {
@@ -157,18 +163,21 @@ void wireCatalog(ref AppSession s) @trusted
         auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
         auto n = newNote("Untitled Note", folder, false);
         sp.store.save(n);
+        sp.tableBoard.noteOrderCache = null;
         openEditor(*sp, n.id);
     };
     s.catalog.onNewChecklist = () @safe {
         auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
         auto n = newNote("New Checklist", folder, true);
         sp.store.save(n);
+        sp.tableBoard.noteOrderCache = null;
         openEditor(*sp, n.id);
     };
     s.catalog.onNewSticky = () @safe {
         auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
         auto n = newNote("Sticky Note", folder, false);
         sp.store.save(n);
+        sp.tableBoard.noteOrderCache = null;
         if (sp.onOpenSticky !is null)
             sp.onOpenSticky(n);
         sp.tick = sp.tick.value + 1;
@@ -388,11 +397,33 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         "main-soft-close");
     s.hideCloseBtnId = closeBtn.id;
 
-    // Clean top bar (subtitle removed, duplicate create buttons moved into notes list, SoftCloseButton)
+    // Centered top bar mode slider-throggle: Classic | Grid | Table
+    auto modeOptions = [
+        ModeOption("Classic", lucideList()),
+        ModeOption("Grid", lucideLayoutGrid()),
+        ModeOption("Table", lucideLayers()),
+    ];
+    auto modeThroggle = ModeThroggle(
+        "workspace-mode",
+        modeOptions,
+        cast(size_t) s.workspaceMode,
+        (size_t idx) @trusted {
+            const next = idx <= cast(size_t) WorkspaceMode.table ? cast(WorkspaceMode) idx : WorkspaceMode.classic;
+            sp.workspaceMode = next;
+            sp.screen = Screen.workspace;
+            sp.settings.workspaceMode = workspaceModeString(next);
+            saveNotoriousSettings(sp.store.rootDir, sp.settings);
+            sp.tableBoard.noteOrderCache = null;
+            sp.tick = sp.tick.value + 1;
+        },
+        &app.anims);
+
     auto topBar = hintSurface(
         HStack(
             VectorIcon(&iconNotoriousGlyph, 20),
             Label("Notorious", LabelStyle.title3),
+            Spacer().windowDragRegion(true),
+            modeThroggle,
             Spacer().windowDragRegion(true),
             VectorIconButton(s.isDark ? &iconSun : &iconMoon, () @trusted {
                 sp.isDark = !sp.isDark;
@@ -450,27 +481,54 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
     };
 
     Widget mainPane;
+    const contentAvailW = vw - clamp(s.sidebarWidth.value, 140f, 340f) - 12f;
+    auto openFromBoard = (string id) @trusted {
+        sp.workspaceMode = WorkspaceMode.classic;
+        sp.settings.workspaceMode = "classic";
+        saveNotoriousSettings(sp.store.rootDir, sp.settings);
+        openEditor(*sp, id);
+    };
+    auto popOutFromBoard = (NoteDoc d) @safe {
+        if (sp.onOpenSticky !is null)
+            sp.onOpenSticky(d);
+    };
+    auto repaintBoard = () @trusted { ap.requestRebuild(); };
+
     final switch (s.screen)
     {
     case Screen.workspace:
-        if (vw >= 900f)
+        final switch (s.workspaceMode)
         {
-            auto mid = VStack(buildCatalog(s.catalog, s.isDark))
-                .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
-            auto ed = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
-                    openColorOverlay, openCopyOverlay, openFontOverlay))
-                .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
-            mainPane = SplitPane("workspace-catalog-split", mid, ed, s.catalogWidth, false, 220f, 520f,
-                (float nw) @trusted {
-                    sp.settings.catalogWidth = nw;
-                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
-                });
-        }
-        else
-        {
-            mainPane = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
-                    openColorOverlay, openCopyOverlay, openFontOverlay))
+        case WorkspaceMode.classic:
+            if (vw >= 900f)
+            {
+                auto mid = VStack(buildCatalog(s.catalog, s.isDark))
+                    .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+                auto ed = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
+                        openColorOverlay, openCopyOverlay, openFontOverlay))
+                    .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+                mainPane = SplitPane("workspace-catalog-split", mid, ed, s.catalogWidth, false, 220f, 520f,
+                    (float nw) @trusted {
+                        sp.settings.catalogWidth = nw;
+                        saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    });
+            }
+            else
+            {
+                mainPane = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
+                        openColorOverlay, openCopyOverlay, openFontOverlay))
+                    .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            }
+            break;
+        case WorkspaceMode.grid:
+            mainPane = VStack(buildGridBoard(s.catalog, s.isDark, contentAvailW, openFromBoard, popOutFromBoard))
                 .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            break;
+        case WorkspaceMode.table:
+            mainPane = VStack(buildTableBoard(s.catalog, s.tableBoard, s.isDark, contentAvailW,
+                    openFromBoard, popOutFromBoard, repaintBoard))
+                .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            break;
         }
         break;
     case Screen.catalog:
@@ -645,6 +703,11 @@ int runSelfTest(ref NoteStore userStore) @trusted
     session.screen = Screen.help_;
     checkScreen("Help (1280x800)");
     session.screen = Screen.workspace;
+    session.workspaceMode = WorkspaceMode.grid;
+    checkScreen("Grid Mode (1280x800)");
+    session.workspaceMode = WorkspaceMode.table;
+    checkScreen("Table Mode (1280x800)");
+    session.workspaceMode = WorkspaceMode.classic;
     session.isDark = true;
     app.theme.setMode(ThemeMode.dark);
     checkScreen("Workspace Dark Theme (900x600)", 900, 600);
@@ -692,6 +755,29 @@ int dumpVisualShots(ref NoteStore userStore, string outDir) @trusted
         mkdirRecurse(outDir);
 
     auto store = openIsolatedAuditStore("shots-notes");
+    // Add extra colorful sample notes so Grid & Table previews showcase fade-out + overlapping desk cards.
+    struct SampleSpec { string title; string body; ColorRgba bg; bool pin; bool chk; float tx; float ty; int tz; }
+    static immutable SampleSpec[] extras = [
+        SampleSpec("Architecture Spec", "Use PieceTable + incremental AST cache for snappy editing.\nLine 2: Add table layout.\nLine 3: Drag cards smoothly.\nLine 4: Bottom snippet fade.\nLine 5: Preserve Z-order.\nLine 6: Persist to JSON.\nLine 7: Dark mode ink contrast.\nLine 8: Export formats ready.", ColorRgba(209, 250, 229, 255), true, false, 290f, 38f, 2),
+        SampleSpec("Release Checklist", "Run dub test on ldc2\nVerify windowed GDI shots\nCheck dark mode contrast\nConfirm single-instance mutex\nTag v0.3.2 release\nPush WinGet & Homebrew\nArchive scratch logs\nSend release notes", ColorRgba(219, 234, 254, 255), false, true, 540f, 70f, 3),
+        SampleSpec("CLI Commands", "notorious list --json\nnotorious get <id> --json\nnotorious search \"fade\" --json\nnotorious create --title ...\nnotorious checklist add ...", ColorRgba(252, 231, 243, 255), false, false, 130f, 190f, 4),
+        SampleSpec("UI Color Palette", "Warm Yellow #FFF9C4\nMint Green #D1FAE5\nSky Blue #DBEAFE\nRose Pink #FCE7F3\nSoft Lavender #EDE9FE", ColorRgba(237, 233, 254, 255), false, false, 395f, 165f, 5),
+        SampleSpec("Quick Scratch", "Center the ModeThroggle pill between left branding and right chrome buttons.\nDrag table cards with reverse-Z hit testing.", ColorRgba(254, 243, 199, 255), false, false, 640f, 200f, 6),
+    ];
+    foreach (spSpec; extras)
+    {
+        auto d = newNote(spSpec.title, "Inbox", false);
+        d.bodyText = spSpec.body;
+        d.background = spSpec.bg;
+        d.pinned = spSpec.pin;
+        d.tableX = spSpec.tx;
+        d.tableY = spSpec.ty;
+        d.tableZ = spSpec.tz;
+        if (spSpec.chk)
+            convertNoteToChecklist(d);
+        store.save(d);
+    }
+
     AppSession session;
     session.store = store;
     wireCatalog(session);
@@ -716,10 +802,12 @@ int dumpVisualShots(ref NoteStore userStore, string outDir) @trusted
     }
 
     void snapMain(string fname, Screen scr, bool dark, float scale, string overlayId = "",
-        float w = 1180f, float h = 760f)
+        float w = 1180f, float h = 760f, WorkspaceMode mode = WorkspaceMode.classic)
     {
         session.screen = scr;
+        session.workspaceMode = mode;
         session.isDark = dark;
+        session.tableBoard.noteOrderCache = null;
         app.theme.reset(dark ? ThemeMode.dark : ThemeMode.light);
         app.dew.contentScale = ScaleFactor(scale, scale);
         version (Windows)
@@ -753,6 +841,10 @@ int dumpVisualShots(ref NoteStore userStore, string outDir) @trusted
     snapMain("notorious_workspace_light_100.png", Screen.workspace, false, 1.0f);
     snapMain("notorious_workspace_dark_100.png", Screen.workspace, true, 1.0f);
     snapMain("notorious_workspace_light_150.png", Screen.workspace, false, 1.5f);
+    snapMain("notorious_grid_light_100.png", Screen.workspace, false, 1.0f, "", 1180f, 760f, WorkspaceMode.grid);
+    snapMain("notorious_grid_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.grid);
+    snapMain("notorious_table_light_100.png", Screen.workspace, false, 1.0f, "", 1180f, 760f, WorkspaceMode.table);
+    snapMain("notorious_table_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.table);
     snapMain("notorious_popover_dark_100.png", Screen.workspace, true, 1.0f, "copy-menu");
     snapMain("notorious_color_picker_dark_100.png", Screen.workspace, true, 1.0f, "color-picker");
     toggleChecklistConversion(session.editor);
@@ -801,7 +893,14 @@ version (NotoriousWindowed)
     {
         version (Windows)
         {
-            import notorious.win32_host : Win32HostWindow, systemPrefersDark, openOrFocusStickyWindow;
+            import notorious.win32_host : Win32HostWindow, systemPrefersDark, openOrFocusStickyWindow,
+                acquireNotoriousSingleInstance;
+
+            auto singleGuard = acquireNotoriousSingleInstance(initialOpenId);
+            if (singleGuard.alreadyRunning)
+                return;
+            scope (exit)
+                singleGuard.release();
 
             AppSession session;
             session.store = store;
@@ -820,6 +919,18 @@ version (NotoriousWindowed)
             app.theme.reset(session.isDark ? ThemeMode.dark : ThemeMode.light);
 
             auto win = new Win32HostWindow(&app);
+            win.onActivateFromSecondInstance = (string id) @trusted {
+                sp.store.invalidateCache();
+                sp.tableBoard.noteOrderCache = null;
+                if (id.length)
+                {
+                    sp.workspaceMode = WorkspaceMode.classic;
+                    openEditor(*sp, id);
+                }
+                sp.tick = sp.tick.value + 1;
+                ap.requestRebuild();
+                win.invalidate();
+            };
             session.onHideMain = () @trusted { win.hideMainToTray(); };
             session.onOpenSticky = (NoteDoc doc) @trusted {
                 openOrFocusStickyWindow(
@@ -933,4 +1044,19 @@ version (NotoriousWindowed)
             }
         }
     }
+}
+
+version (Windows) unittest
+{
+    import notorious.win32_host : acquireNotoriousSingleInstance;
+
+    auto name = "Local\\NotoriousHostSingleTest_" ~ __TIMESTAMP__;
+    auto g1 = acquireNotoriousSingleInstance(null, name, null);
+    assert(!g1.alreadyRunning && g1.handle !is null);
+    auto g2 = acquireNotoriousSingleInstance(null, name, null);
+    assert(g2.alreadyRunning && g2.handle is null);
+    g1.release();
+    auto g3 = acquireNotoriousSingleInstance(null, name, null);
+    assert(!g3.alreadyRunning && g3.handle !is null);
+    g3.release();
 }

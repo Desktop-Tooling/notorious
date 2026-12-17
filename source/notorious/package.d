@@ -11,6 +11,7 @@ public import notorious.formats;
 public import notorious.copy_as;
 public import notorious.ui_kit;
 public import notorious.catalog_ui;
+public import notorious.board_ui;
 public import notorious.editor_ui;
 public import notorious.about;
 public import notorious.sticky_ui;
