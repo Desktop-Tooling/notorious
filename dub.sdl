@@ -3,7 +3,7 @@ description "Cross-platform desktop notes, checklists, and canvas studio (D + du
 authors "Desktop-Tooling contributors"
 copyright "Copyright © 2026, Desktop-Tooling contributors"
 license "BSL-1.0"
-version "0.5.0"
+version "0.5.1"
 
 dependency "dui" version="~>0.1.12"
 dependency "dew" version="~>0.1.14"

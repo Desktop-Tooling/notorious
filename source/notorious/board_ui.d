@@ -462,13 +462,13 @@ Widget buildGridBoard(ref CatalogState catalog, bool isDark, float availW,
 private void syncTableOrderCache(ref CatalogState catalog, ref TableBoardState tb, float boardW) @trusted
 {
     auto visible = filteredCatalogNotes(catalog);
-    ensureTablePositions(visible, boardW);
+    bool[] needsPersist = new bool[](visible.length);
+    foreach (i, ref d; visible)
+        needsPersist[i] = isNaN(d.tableX) || isNaN(d.tableY) || d.tableZ <= 0;
 
-    // Preserve live drag coordinates/Z-order when already tracked in memory so dragging stays buttery smooth.
-    bool[string] seen;
-    foreach (ref d; visible)
+    // First preserve live drag/Z-order in memory BEFORE assigning fallback positions to new notes.
+    foreach (i, ref d; visible)
     {
-        seen[d.id] = true;
         foreach (ref cached; tb.noteOrderCache)
         {
             if (cached.id == d.id)
@@ -478,12 +478,26 @@ private void syncTableOrderCache(ref CatalogState catalog, ref TableBoardState t
                     d.tableX = cached.tableX;
                     d.tableY = cached.tableY;
                 }
-                if (cached.tableZ > d.tableZ)
+                if (cached.tableZ > 0)
                     d.tableZ = cached.tableZ;
                 break;
             }
         }
     }
+
+    // Next assign staggered positions & Z-order ONLY to notes still missing them.
+    ensureTablePositions(visible, boardW);
+
+    // Persist newly initialized table layout without mutating `updatedIso` so future reloads keep exact Z-order.
+    if (catalog.store !is null)
+    {
+        foreach (i, ref d; visible)
+        {
+            if (needsPersist[i])
+                catalog.store.saveLayoutOnly(d);
+        }
+    }
+
     tb.noteOrderCache = visible.dup;
     tb.noteOrderCache.sort!((a, b) {
         if (a.tableZ != b.tableZ)
@@ -575,35 +589,44 @@ Widget buildTableBoard(ref CatalogState catalog, ref TableBoardState tb, bool is
                         const cy = originY + doc.tableY;
                         if (ev.x >= cx && ev.x <= cx + StickyCardW && ev.y >= cy && ev.y <= cy + StickyCardH)
                         {
+                            // Snapshot values BEFORE mutating/reordering noteOrderCache so `ref doc` never aliases another slot.
+                            const clickedId = doc.id;
+                            NoteDoc clickedDoc = doc;
+                            const clickedCx = cx;
+                            const clickedCy = cy;
+
                             ubyte act;
-                            hitCardHeaderAction(cx, cy, StickyCardW, ev.x, ev.y, act);
-                            cap.selectedId = doc.id;
+                            hitCardHeaderAction(clickedCx, clickedCy, StickyCardW, ev.x, ev.y, act);
+                            cap.selectedId = clickedId;
                             if (act == CardHoverAction.open)
                             {
                                 if (onOpenNote !is null)
-                                    onOpenNote(doc.id);
+                                    onOpenNote(clickedId);
                                 return;
                             }
                             if (act == CardHoverAction.popout)
                             {
                                 if (onPopOutSticky !is null)
-                                    onPopOutSticky(doc);
+                                    onPopOutSticky(clickedDoc);
                                 return;
                             }
 
-                            int maxZ = 0;
-                            foreach (ref other; tbp.noteOrderCache)
-                                if (other.tableZ > maxZ)
-                                    maxZ = other.tableZ;
-                            doc.tableZ = maxZ + 1;
-                            tbp.noteOrderCache.sort!((a, b) {
-                                if (a.tableZ != b.tableZ)
-                                    return a.tableZ < b.tableZ;
-                                return a.id < b.id;
-                            });
-                            tbp.dragNoteId = doc.id;
-                            tbp.dragOffsetX = ev.x - cx;
-                            tbp.dragOffsetY = ev.y - cy;
+                            if (idx + 1 < tbp.noteOrderCache.length || tbp.noteOrderCache[idx].tableZ <= 0)
+                            {
+                                int maxZ = 0;
+                                foreach (ref other; tbp.noteOrderCache)
+                                    if (other.tableZ > maxZ)
+                                        maxZ = other.tableZ;
+                                tbp.noteOrderCache[idx].tableZ = maxZ + 1;
+                                NoteDoc moved = tbp.noteOrderCache[idx];
+                                foreach (k; idx .. tbp.noteOrderCache.length - 1)
+                                    tbp.noteOrderCache[k] = tbp.noteOrderCache[k + 1];
+                                tbp.noteOrderCache[$ - 1] = moved;
+                            }
+
+                            tbp.dragNoteId = clickedId;
+                            tbp.dragOffsetX = ev.x - clickedCx;
+                            tbp.dragOffsetY = ev.y - clickedCy;
                             if (onInvalidate !is null)
                                 onInvalidate();
                             return;
@@ -794,4 +817,96 @@ unittest
     assert(round.tableX == 123.5f && round.tableY == 245.5f);
     assert(round.tableZ == 9);
     assert(round.updatedIso == savedIso);
+}
+
+unittest
+{
+    import std.file : mkdirRecurse, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+
+    // Regression: clicking/dragging overlapping Canvas cards must never alias another card via sort!,
+    // teleport other cards under the clicked one, or let un-dragged cards jump on top after reload.
+    auto n0 = newNote("Bottom Card");
+    n0.tableX = 40f;
+    n0.tableY = 40f;
+    n0.tableZ = 1;
+    auto n1 = newNote("Middle Card");
+    n1.tableX = 120f;
+    n1.tableY = 80f;
+    n1.tableZ = 2;
+    auto n2 = newNote("Top Card");
+    n2.tableX = 180f;
+    n2.tableY = 120f;
+    n2.tableZ = 0; // Uninitialized Z on disk, like untouched notes before this fix.
+
+    auto dir = buildPath(tempDir(), "notorious-board-zorder-ut-" ~ n0.id[0 .. 8]);
+    mkdirRecurse(dir);
+    scope (exit)
+        rmdirRecurse(dir);
+    NoteStore st;
+    st.rootDir = dir;
+    st.save(n0);
+    st.save(n1);
+    st.save(n2);
+
+    CatalogState cat;
+    cat.store = &st;
+    TableBoardState tb;
+
+    DuiApp app;
+    app.init((ref UiBuilder ui) @trusted => buildTableBoard(cat, tb, true, 900f, null, null, () @safe {
+        app.requestRebuild();
+    }), new SoftwareBackend(960, 720));
+    app.resize(960, 720);
+    app.frame();
+
+    assert(tb.noteOrderCache.length == 3);
+    // Initial sync persisted missing Z for n2 and placed it on top of n0/n1.
+    assert(tb.noteOrderCache[0].id == n0.id);
+    assert(tb.noteOrderCache[1].id == n1.id);
+    assert(tb.noteOrderCache[2].id == n2.id);
+
+    const ox = tb.lastCanvasX + tb.panX;
+    const oy = tb.lastCanvasY + tb.panY;
+
+    // 1. Click non-overlapping exposed portion of bottom card (n0 at 40,40 .. 286,266) and drag it.
+    const click0X = ox + 55f;
+    const click0Y = oy + 55f;
+    assert(app.pointerAndFrame(mouseDown(click0X, click0Y)));
+    assert(tb.dragNoteId == n0.id);
+    assert(tb.noteOrderCache[$ - 1].id == n0.id);
+    assert(app.pointerAndFrame(mouseMove(click0X + 90f, click0Y + 50f, true)));
+    assert(app.pointerAndFrame(mouseUp(click0X + 90f, click0Y + 50f)));
+
+    // Verify ONLY n0 moved; n1 & n2 kept their exact original coordinates.
+    NoteDoc after0, after1, after2;
+    foreach (ref d; tb.noteOrderCache)
+    {
+        if (d.id == n0.id) after0 = d;
+        else if (d.id == n1.id) after1 = d;
+        else if (d.id == n2.id) after2 = d;
+    }
+    assert(after0.tableX > 125f && after0.tableX < 135f);
+    assert(after0.tableY > 85f && after0.tableY < 95f);
+    assert(after1.tableX == 120f && after1.tableY == 80f);
+    assert(after2.tableX == 180f && after2.tableY == 120f);
+
+    // 2. Now n0 is on top of overlap region (e.g. around ox+200, oy+150 where n0, n1, n2 overlap).
+    //    Clicking and dragging the topmost card (n0) must drag n0 ONLY, never n1 or n2 underneath!
+    const topHitX = ox + after0.tableX + 80f;
+    const topHitY = oy + after0.tableY + 80f;
+    assert(app.pointerAndFrame(mouseDown(topHitX, topHitY)));
+    assert(tb.dragNoteId == n0.id);
+    assert(app.pointerAndFrame(mouseMove(topHitX + 40f, topHitY + 20f, true)));
+    assert(app.pointerAndFrame(mouseUp(topHitX + 40f, topHitY + 20f)));
+    foreach (ref d; tb.noteOrderCache)
+    {
+        if (d.id == n1.id) assert(d.tableX == 120f && d.tableY == 80f);
+        if (d.id == n2.id) assert(d.tableX == 180f && d.tableY == 120f);
+    }
+
+    // 3. Simulate leaving Canvas mode and returning (clearing in-memory cache and reloading from disk).
+    tb.noteOrderCache = null;
+    syncTableOrderCache(cat, tb, 900f);
+    assert(tb.noteOrderCache[$ - 1].id == n0.id);
 }

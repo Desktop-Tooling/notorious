@@ -32,6 +32,7 @@ private enum UINT WM_EXITSIZEMOVE_ = 0x0232;
 private enum UINT WM_RBUTTONUP_ = 0x0205;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
+private enum UINT WM_CAPTURECHANGED_ = 0x0215;
 private enum UINT WM_COPYDATA_ = 0x004A;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT WM_APP_TRAY = WM_APP + 2;
@@ -1982,7 +1983,7 @@ final class Win32HostWindow : IWin32Handler
         return cast(int) msg.wParam;
     }
 
-    private void layoutForInput() @trusted
+    private void layoutForInput(bool refreshHover = true) @trusted
     {
         if (app.needsRebuild)
         {
@@ -1993,7 +1994,7 @@ final class Win32HostWindow : IWin32Handler
             if (clampScrollAreas(app.dew.ui.store))
                 layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
             app.markLayoutValid();
-            if (lastX >= 0)
+            if (refreshHover && !buttonHeld && lastX >= 0)
                 app.pointer(mouseMove(lastX, lastY));
         }
     }
@@ -2027,7 +2028,7 @@ final class Win32HostWindow : IWin32Handler
 
     private void onPointer(PointerEvent ev) @trusted
     {
-        layoutForInput();
+        layoutForInput(false);
         lastX = ev.x;
         lastY = ev.y;
         const prevHover = app.hoveredNode;
@@ -2035,13 +2036,13 @@ final class Win32HostWindow : IWin32Handler
         scope (exit)
             dispatchDepth--;
         app.pointer(ev);
-        if (ev.phase == PointerPhase.Up)
+        if (ev.phase == PointerPhase.Up || ev.phase == PointerPhase.Cancel)
         {
             app.requestRebuild();
             invalidate();
             syncAnimTimer();
         }
-        else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover)
+        else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover || app.needsRebuild || buttonHeld)
         {
             invalidate();
             syncAnimTimer();
@@ -2244,6 +2245,15 @@ final class Win32HostWindow : IWin32Handler
             {
                 const eff = effectiveScale();
                 onPointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
+            }
+            return 0;
+        case WM_CAPTURECHANGED_:
+            if (buttonHeld)
+            {
+                buttonHeld = false;
+                auto cancelEv = mouseUp(lastX >= 0 ? lastX : 0f, lastY >= 0 ? lastY : 0f);
+                cancelEv.phase = PointerPhase.Cancel;
+                onPointer(cancelEv);
             }
             return 0;
         case WM_MOUSEWHEEL:
@@ -2667,7 +2677,7 @@ final class StickyHostWindow : IWin32Handler
             closeSticky();
     }
 
-    private void layoutForInput() @trusted
+    private void layoutForInput(bool refreshHover = true) @trusted
     {
         if (app.needsRebuild)
         {
@@ -2678,7 +2688,7 @@ final class StickyHostWindow : IWin32Handler
             if (clampScrollAreas(app.dew.ui.store))
                 layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
             app.markLayoutValid();
-            if (lastX >= 0)
+            if (refreshHover && !buttonHeld && lastX >= 0)
                 app.pointer(mouseMove(lastX, lastY));
         }
     }
