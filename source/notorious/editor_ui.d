@@ -35,6 +35,7 @@ struct EditorState
     IncrementalAstCache astCache;
     size_t astNodeCount;
     TextEditState bodyEditState;
+    TextEditState canvasBlockEditState;
     ColorPickerState colorPicker;
     FontSizePickerState fontSizePicker;
 
@@ -43,9 +44,12 @@ struct EditorState
     State!string bodyText = State!string("");
     State!string newChecklistText = State!string("");
     State!string canvasQuickText = State!string("");
+    State!string activeCanvasTextVal = State!string("");
     State!string status = State!string("");
     State!int fontSize = State!int(14);
     State!bool bold = State!bool(false);
+    size_t activeCanvasTextIdx = size_t.max;
+    bool dirty;
 
     void delegate() @safe onBack;
     void delegate() @safe onSaved;
@@ -58,6 +62,8 @@ private void ensureEditorHelpers(ref EditorState st) @trusted
 {
     if (st.bodyEditState is null)
         st.bodyEditState = textEditStateFor("notorious-body", st.bodyText.value.length);
+    if (st.canvasBlockEditState is null)
+        st.canvasBlockEditState = textEditStateFor("notorious-canvas-block", st.activeCanvasTextVal.value.length);
     if (st.colorPicker is null)
         st.colorPicker = new ColorPickerState();
     if (st.fontSizePicker is null)
@@ -68,14 +74,51 @@ private void ensureEditorHelpers(ref EditorState st) @trusted
         st.astCache = new IncrementalAstCache();
 }
 
+void selectCanvasTextBlock(ref EditorState st, size_t idx) @trusted
+{
+    ensureEditorHelpers(st);
+    if (st.activeCanvasTextIdx < st.doc.canvasTexts.length)
+    {
+        if (st.doc.canvasTexts[st.activeCanvasTextIdx].text != st.activeCanvasTextVal.value)
+        {
+            st.doc.canvasTexts[st.activeCanvasTextIdx].text = st.activeCanvasTextVal.value;
+            st.dirty = true;
+        }
+    }
+    if (idx < st.doc.canvasTexts.length)
+    {
+        st.activeCanvasTextIdx = idx;
+        st.activeCanvasTextVal = st.doc.canvasTexts[idx].text;
+        st.canvasBlockEditState.setCaret(st.doc.canvasTexts[idx].text.length, false, st.doc.canvasTexts[idx].text);
+    }
+    else
+    {
+        st.activeCanvasTextIdx = size_t.max;
+        st.activeCanvasTextVal = "";
+    }
+}
+
 void syncFromDoc(ref EditorState st) @trusted
 {
     ensureEditorHelpers(st);
     st.title = st.doc.title;
     st.folder = st.doc.folder.length ? st.doc.folder : "Inbox";
+    if (st.doc.mode == NoteMode.canvas && !st.doc.canvasTexts.length && st.doc.bodyText.strip.length)
+        convertTextToCanvas(st.doc);
     st.bodyText = st.doc.bodyText;
     st.pieceTable = new PieceTable(st.doc.bodyText);
     st.bodyEditState.setCaret(st.doc.bodyText.length, false, st.doc.bodyText);
+    if (st.doc.mode == NoteMode.canvas && st.doc.canvasTexts.length)
+    {
+        st.activeCanvasTextIdx = 0;
+        st.activeCanvasTextVal = st.doc.canvasTexts[0].text;
+        st.canvasBlockEditState.setCaret(st.doc.canvasTexts[0].text.length, false, st.doc.canvasTexts[0].text);
+    }
+    else
+    {
+        st.activeCanvasTextIdx = size_t.max;
+        st.activeCanvasTextVal = "";
+    }
     if (st.doc.spans.length && st.doc.spans[0].fontSize >= 8f)
     {
         const sz = clamp(cast(int) st.doc.spans[0].fontSize, 8, 72);
@@ -84,15 +127,71 @@ void syncFromDoc(ref EditorState st) @trusted
     }
     const astRoot = st.astCache.updateAndPrune(st.doc.bodyText, PruneConfig.init);
     st.astNodeCount = astRoot.children.length;
+    st.dirty = false;
+}
+
+bool isEditorDirty(const ref EditorState st) @safe
+{
+    if (st.dirty)
+        return true;
+    auto wantTitle = st.title.value.length ? st.title.value : "Untitled";
+    auto curTitle = st.doc.title.length ? st.doc.title : "Untitled";
+    if (wantTitle != curTitle)
+        return true;
+    auto wantFolder = st.folder.value.strip.length ? st.folder.value.strip : "Inbox";
+    auto curFolder = st.doc.folder.length ? st.doc.folder : "Inbox";
+    if (wantFolder != curFolder)
+        return true;
+    if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist && st.bodyText.value != st.doc.bodyText)
+        return true;
+    if (st.doc.mode == NoteMode.canvas && st.activeCanvasTextIdx < st.doc.canvasTexts.length)
+    {
+        if (st.activeCanvasTextVal.value != st.doc.canvasTexts[st.activeCanvasTextIdx].text)
+            return true;
+    }
+    return false;
 }
 
 void syncToDoc(ref EditorState st) @trusted
 {
     ensureEditorHelpers(st);
-    st.doc.title = st.title.value.length ? st.title.value : "Untitled";
-    st.doc.folder = st.folder.value.strip.length ? st.folder.value.strip : "Inbox";
-    if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist)
+    auto wantTitle = st.title.value.length ? st.title.value : "Untitled";
+    if (st.doc.title != wantTitle)
     {
+        st.doc.title = wantTitle;
+        st.dirty = true;
+    }
+    auto wantFolder = st.folder.value.strip.length ? st.folder.value.strip : "Inbox";
+    if (st.doc.folder != wantFolder)
+    {
+        st.doc.folder = wantFolder;
+        st.dirty = true;
+    }
+    if (st.doc.mode == NoteMode.canvas)
+    {
+        if (st.activeCanvasTextIdx < st.doc.canvasTexts.length
+            && st.doc.canvasTexts[st.activeCanvasTextIdx].text != st.activeCanvasTextVal.value)
+        {
+            st.doc.canvasTexts[st.activeCanvasTextIdx].text = st.activeCanvasTextVal.value;
+            st.dirty = true;
+        }
+        if (canRevertToText(st.doc))
+        {
+            import std.array : appender;
+            auto ap = appender!string();
+            foreach (i, ref ct; st.doc.canvasTexts)
+            {
+                if (i)
+                    ap.put("\n\n");
+                ap.put(ct.text);
+            }
+            st.doc.bodyText = ap.data;
+        }
+    }
+    else if (!st.doc.isChecklist)
+    {
+        if (st.doc.bodyText != st.bodyText.value)
+            st.dirty = true;
         st.doc.bodyText = st.bodyText.value;
         if (st.pieceTable.text() != st.doc.bodyText)
             st.pieceTable = new PieceTable(st.doc.bodyText);
@@ -114,6 +213,7 @@ bool doUndo(ref EditorState st) @trusted
     if (!st.undo.popUndo(st.doc))
         return false;
     syncFromDoc(st);
+    st.dirty = true;
     st.status = "Undid last change";
     return true;
 }
@@ -124,6 +224,7 @@ bool doRedo(ref EditorState st) @trusted
     if (!st.undo.popRedo(st.doc))
         return false;
     syncFromDoc(st);
+    st.dirty = true;
     st.status = "Redid change";
     return true;
 }
@@ -137,13 +238,23 @@ void switchToCanvas(ref EditorState st) @trusted
         convertChecklistToNote(st.doc);
     syncToDoc(st);
     convertTextToCanvas(st.doc);
-    st.status = "Canvas mode — Undo reverts until diagram shapes exist";
+    if (st.doc.canvasTexts.length)
+    {
+        st.activeCanvasTextIdx = 0;
+        st.activeCanvasTextVal = st.doc.canvasTexts[0].text;
+        st.canvasBlockEditState.setCaret(st.doc.canvasTexts[0].text.length, false, st.doc.canvasTexts[0].text);
+    }
+    st.dirty = true;
+    st.status = "Canvas mode — Click any text block to edit inline (Undo reverts until diagram shapes exist)";
 }
 
 void switchToText(ref EditorState st, NoteMode targetMode = NoteMode.text) @trusted
 {
-    if (st.doc.mode == NoteMode.canvas)
+    const wasCanvas = st.doc.mode == NoteMode.canvas;
+    const prevMode = st.doc.mode;
+    if (wasCanvas)
     {
+        syncToDoc(st);
         if (!canRevertToText(st.doc))
         {
             st.status = "Locked in canvas: diagram shapes present (Undo may still help)";
@@ -158,6 +269,8 @@ void switchToText(ref EditorState st, NoteMode targetMode = NoteMode.text) @trus
     }
     st.doc.mode = targetMode;
     syncFromDoc(st);
+    if (prevMode != targetMode)
+        st.dirty = true;
     st.status = targetMode == NoteMode.doc ? "Doc mode" : "Plain note mode";
 }
 
@@ -244,6 +357,13 @@ void copyAsMarkdown(ref EditorState st) @trusted
     st.status = "Copy as…";
 }
 
+void saveNoteIfDirty(ref EditorState st) @trusted
+{
+    if (!isEditorDirty(st))
+        return;
+    saveNote(st);
+}
+
 void saveNote(ref EditorState st) @trusted
 {
     syncToDoc(st);
@@ -256,6 +376,7 @@ void saveNote(ref EditorState st) @trusted
         sp.fontSize = cast(float) st.fontSize.value;
         st.doc.spans = [sp];
     }
+    st.dirty = false;
     if (st.store !is null)
         st.store.save(st.doc);
     st.status = "Saved";
@@ -277,6 +398,8 @@ void cycleBackground(ref EditorState st) @trusted
         }
     }
     st.doc.background = defaultStickyColors[idx].light;
+    st.dirty = true;
+    saveNote(st);
     st.status = "Sticky color: " ~ defaultStickyColors[idx].name;
 }
 
@@ -303,6 +426,7 @@ private void insertAtCaret(ref EditorState st, string prefix, string placeholder
     st.pieceTable = new PieceTable(st.doc.bodyText);
     st.astCache.markDirty();
     st.astNodeCount = st.astCache.updateAndPrune(st.doc.bodyText, PruneConfig.init).children.length;
+    st.dirty = true;
     st.status = "Formatted";
 }
 
@@ -319,8 +443,36 @@ private ClickHandler makeRemoveChecklistClick(EditorState* stp, size_t idx) @tru
 private ClickHandler makeCanvasSelectTextClick(EditorState* stp, size_t idx) @trusted
 {
     return () @trusted {
+        selectCanvasTextBlock(*stp, idx);
         if (idx < stp.doc.canvasTexts.length)
-            stp.status = format("Canvas block: \"%s\"", stp.doc.canvasTexts[idx].text);
+            stp.status = format("Editing canvas block %s", idx + 1);
+    };
+}
+
+private ClickHandler makeCanvasDeleteTextClick(EditorState* stp, size_t idx) @trusted
+{
+    return () @trusted {
+        if (idx >= stp.doc.canvasTexts.length || stp.doc.canvasTexts.length <= 1)
+            return;
+        pushUndo(*stp);
+        stp.doc.canvasTexts = stp.doc.canvasTexts[0 .. idx] ~ stp.doc.canvasTexts[idx + 1 .. $];
+        const nextIdx = stp.doc.canvasTexts.length ? (idx < stp.doc.canvasTexts.length ? idx : stp.doc.canvasTexts.length - 1) : size_t.max;
+        stp.activeCanvasTextIdx = size_t.max;
+        selectCanvasTextBlock(*stp, nextIdx);
+        stp.dirty = true;
+        saveNote(*stp);
+    };
+}
+
+private ClickHandler makeCanvasDeleteShapeClick(EditorState* stp, size_t idx) @trusted
+{
+    return () @trusted {
+        if (idx >= stp.doc.shapes.length)
+            return;
+        pushUndo(*stp);
+        stp.doc.shapes = stp.doc.shapes[0 .. idx] ~ stp.doc.shapes[idx + 1 .. $];
+        stp.dirty = true;
+        saveNote(*stp);
     };
 }
 
@@ -340,6 +492,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         VStack(FieldBox(st.folder, "Folder", 34, null, null, "editor-folder")).width(116),
         GhostIconButton(st.doc.pinned ? lucidePin() : lucidePinOff(), () @trusted {
             stp.doc.pinned = !stp.doc.pinned;
+            stp.dirty = true;
             saveNote(*stp);
         }, st.doc.pinned, 28, 15),
         GhostIconButton(lucideSave(), () @trusted { saveNote(*stp); }, false, 28, 15),
@@ -404,7 +557,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         overlays !is null && overlays.activeId == "copy-menu");
 
     auto popOutBtn = GhostIconButton(lucideExternalLink(), () @trusted {
-        saveNote(*stp);
+        saveNoteIfDirty(*stp);
         if (stp.onPopOutSticky !is null)
             stp.onPopOutSticky(stp.doc);
     }, false, 28, 15);
@@ -513,21 +666,63 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
     }
     else
     {
+        if (st.doc.canvasTexts.length && st.activeCanvasTextIdx >= st.doc.canvasTexts.length)
+            selectCanvasTextBlock(st, 0);
+
         Widget[] canvasKids;
         foreach (i, ct; st.doc.canvasTexts)
         {
-            auto label = ct.text.length ? ct.text : "(empty text)";
-            canvasKids ~= hintSurface(
-                Text(label).fontSize(ct.fontSize).bold(ct.bold).color(noteFg)
-                    .paddingXY(8, 5).focusable(true).cursor(CursorShape.Pointer)
-                    .onClick(makeCanvasSelectTextClick(stp, i)),
-                SurfaceRole.none, true, 6f);
+            const bool editing = i == st.activeCanvasTextIdx;
+            const float blockFs = ct.fontSize > 0 ? ct.fontSize : cast(float) st.fontSize.value;
+            if (editing)
+            {
+                Widget[] hdr = [
+                    Label(format("Text Block %s (editing)", i + 1), LabelStyle.caption).color(noteFg),
+                    Spacer(),
+                ];
+                if (st.doc.canvasTexts.length > 1)
+                    hdr ~= GhostIconButton(lucideTrash(), makeCanvasDeleteTextClick(stp, i), false, 22, 12);
+
+                canvasKids ~= hintSurface(
+                    VStack(
+                        HStack(hdr).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center),
+                        boundTextArea(st.activeCanvasTextVal, "Edit text block…", 88f,
+                                st.canvasBlockEditState, "canvas-block-" ~ ct.id)
+                            .background(noteBg)
+                            .color(noteFg)
+                            .fontSize(blockFs)
+                            .bold(ct.bold)
+                            .width(Length.percent(100))
+                    ).spacing(4).padding(8).width(Length.percent(100)).alignItems(AlignItems.Stretch),
+                    SurfaceRole.highlightTarget, true, 6f);
+            }
+            else
+            {
+                auto label = ct.text.length ? ct.text : "(empty text block — click to edit)";
+                canvasKids ~= hintSurface(
+                    HStack(
+                        Text(label).fontSize(blockFs).bold(ct.bold).color(noteFg).wrap(true).flexGrow(1),
+                        Label("Click to edit", LabelStyle.caption).color(noteFg),
+                    )
+                        .spacing(8)
+                        .paddingXY(10, 8)
+                        .width(Length.percent(100))
+                        .alignItems(AlignItems.Center)
+                        .focusable(true)
+                        .touchFriendly(true)
+                        .cursor(CursorShape.Pointer)
+                        .onClick(makeCanvasSelectTextClick(stp, i)),
+                    SurfaceRole.none, true, 6f);
+            }
         }
-        foreach (sh; st.doc.shapes)
+        foreach (j, sh; st.doc.shapes)
         {
             canvasKids ~= hintSurface(
-                HStack(Icon(lucideLayers(), 14), Text(format("[%s] %s", sh.kind, sh.label)).fontSize(12).color(noteFg))
-                    .spacing(6).paddingXY(10, 6).alignItems(AlignItems.Center),
+                HStack(
+                    Icon(lucideLayers(), 14),
+                    Text(format("[%s] %s", sh.kind, sh.label)).fontSize(12).color(noteFg).flexGrow(1),
+                    GhostIconButton(lucideTrash(), makeCanvasDeleteShapeClick(stp, j), false, 22, 12)
+                ).spacing(6).paddingXY(10, 6).width(Length.percent(100)).alignItems(AlignItems.Center),
                 SurfaceRole.card, true, 6f);
         }
         auto canvasToolbar = HStack(
@@ -538,6 +733,8 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
                 stp.doc.canvasTexts ~= CanvasText(randomUUID().toString, t, 28,
                     cast(float)(28 + stp.doc.canvasTexts.length * 28), cast(float) stp.fontSize.value);
                 stp.canvasQuickText = "";
+                selectCanvasTextBlock(*stp, stp.doc.canvasTexts.length - 1);
+                stp.dirty = true;
                 saveNote(*stp);
             }, null, "canvas-add-text")).flexGrow(1),
             StyledButton("+ Text Block", ButtonVariant.secondary, () @trusted {
@@ -547,23 +744,29 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
                     t.length ? t : "Canvas text", 28,
                     cast(float)(28 + stp.doc.canvasTexts.length * 28), cast(float) stp.fontSize.value);
                 stp.canvasQuickText = "";
+                selectCanvasTextBlock(*stp, stp.doc.canvasTexts.length - 1);
+                stp.dirty = true;
                 saveNote(*stp);
             }),
             StyledButton("+ Box Shape", ButtonVariant.bordered, () @trusted {
                 pushUndo(*stp);
                 stp.doc.shapes ~= CanvasShape(randomUUID().toString, "rect", 32, 32, 160, 64, "Diagram Node");
+                stp.dirty = true;
                 saveNote(*stp);
             }),
         ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center);
 
         kids ~= VStack(
             canvasToolbar,
-            Canvas(canvasKids)
+            Canvas(
+                ScrollArea_("canvas-items",
+                    VStack(canvasKids).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Stretch))
+            )
                 .showGrid(true)
                 .background(noteBg)
                 .width(Length.percent(100))
                 .flexGrow(1)
-                .padding(16)
+                .padding(12)
                 .spacing(8)
         ).spacing(6).flexGrow(1).width(Length.percent(100)).alignItems(AlignItems.Stretch);
     }

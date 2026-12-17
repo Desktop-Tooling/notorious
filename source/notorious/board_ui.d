@@ -24,7 +24,7 @@ enum WorkspaceMode : ubyte
 {
     classic,
     grid,
-    table,
+    canvas,
 }
 
 enum CardHoverAction : ubyte
@@ -88,15 +88,16 @@ private GridCardRect gridCardRectFor(string id) @trusted
     return r;
 }
 
-/// Parse a `workspaceMode` setting string safely (`"classic"`, `"grid"`, `"table"`).
+/// Parse a `workspaceMode` setting string safely (`"classic"`, `"grid"`, `"canvas"`, migrating legacy `"table"`).
 WorkspaceMode parseWorkspaceMode(string s) @safe pure nothrow
 {
     switch (s)
     {
     case "grid":
         return WorkspaceMode.grid;
+    case "canvas":
     case "table":
-        return WorkspaceMode.table;
+        return WorkspaceMode.canvas;
     default:
         return WorkspaceMode.classic;
     }
@@ -110,8 +111,8 @@ string workspaceModeString(WorkspaceMode m) @safe pure nothrow
         return "classic";
     case WorkspaceMode.grid:
         return "grid";
-    case WorkspaceMode.table:
-        return "table";
+    case WorkspaceMode.canvas:
+        return "canvas";
     }
 }
 

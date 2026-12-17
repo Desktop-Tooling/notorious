@@ -19,6 +19,9 @@ struct NotoriousSettings
     bool isDark;
     string scrollbarStyle = "proximity";
     string workspaceMode = "classic";
+    string fontSmoothing = "os-default";
+    string vectorSmoothing = "os-default";
+    string stickyTaskbarMode = "per-screen";
 }
 
 string defaultSettingsPath(string notesRoot) @safe
@@ -68,8 +71,28 @@ NotoriousSettings loadNotoriousSettings(string notesRoot) @trusted
         if ("workspaceMode" in j && j["workspaceMode"].type == JSONType.string)
         {
             auto wm = j["workspaceMode"].str.strip.toLower;
-            if (wm == "classic" || wm == "grid" || wm == "table")
+            if (wm == "table")
+                wm = "canvas";
+            if (wm == "classic" || wm == "grid" || wm == "canvas")
                 s.workspaceMode = wm;
+        }
+        if ("fontSmoothing" in j && j["fontSmoothing"].type == JSONType.string)
+        {
+            auto fs = j["fontSmoothing"].str.strip.toLower;
+            if (fs.length)
+                s.fontSmoothing = fs;
+        }
+        if ("vectorSmoothing" in j && j["vectorSmoothing"].type == JSONType.string)
+        {
+            auto vs = j["vectorSmoothing"].str.strip.toLower;
+            if (vs.length)
+                s.vectorSmoothing = vs;
+        }
+        if ("stickyTaskbarMode" in j && j["stickyTaskbarMode"].type == JSONType.string)
+        {
+            auto tm = j["stickyTaskbarMode"].str.strip.toLower;
+            if (tm == "per-screen" || tm == "individual")
+                s.stickyTaskbarMode = tm;
         }
         if ("customColors" in j && j["customColors"].type == JSONType.array)
         {
@@ -108,6 +131,9 @@ void saveNotoriousSettings(string notesRoot, const ref NotoriousSettings s) @saf
     j["isDark"] = JSONValue(s.isDark);
     j["scrollbarStyle"] = JSONValue(s.scrollbarStyle);
     j["workspaceMode"] = JSONValue(s.workspaceMode);
+    j["fontSmoothing"] = JSONValue(s.fontSmoothing);
+    j["vectorSmoothing"] = JSONValue(s.vectorSmoothing);
+    j["stickyTaskbarMode"] = JSONValue(s.stickyTaskbarMode);
 
     JSONValue[] arr;
     foreach (c; s.customColors)

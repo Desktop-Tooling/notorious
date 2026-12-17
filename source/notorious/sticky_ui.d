@@ -76,6 +76,7 @@ struct StickySession
     State!int tick = State!int(0);
     bool alwaysOnTop;
     bool isDark;
+    bool dirty;
     void delegate() @safe onSaved;
     void delegate(string id) @safe onOpenInMain;
     void delegate() @safe onRequestClose;
@@ -89,6 +90,26 @@ void initStickyFromDoc(ref StickySession st, ref NoteStore store, NoteDoc doc) @
         st.colorPicker = new ColorPickerState();
     st.title = doc.title;
     st.bodyText = doc.bodyText;
+    st.dirty = false;
+}
+
+bool isStickyDirty(const ref StickySession st) @safe pure nothrow
+{
+    if (st.dirty)
+        return true;
+    auto wantTitle = st.title.value.length ? st.title.value : "Sticky Note";
+    if (wantTitle != (st.doc.title.length ? st.doc.title : "Sticky Note"))
+        return true;
+    if (!st.doc.isChecklist && st.bodyText.value != st.doc.bodyText)
+        return true;
+    return false;
+}
+
+void saveStickyDocIfDirty(ref StickySession st) @safe
+{
+    if (!isStickyDirty(st))
+        return;
+    saveStickyDoc(st);
 }
 
 void saveStickyDoc(ref StickySession st) @safe
@@ -96,6 +117,7 @@ void saveStickyDoc(ref StickySession st) @safe
     st.doc.title = st.title.value.length ? st.title.value : "Sticky Note";
     if (!st.doc.isChecklist)
         st.doc.bodyText = st.bodyText.value;
+    st.dirty = false;
     if (st.store !is null)
         st.store.save(st.doc);
     if (st.onSaved !is null)
@@ -193,6 +215,7 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
                         (ColorRgba c) @safe {
                             sp.doc.background = c;
                             sp.colorPicker.customDialogOpen = false;
+                            sp.dirty = true;
                             saveStickyDoc(*sp);
                             ap.overlays.close();
                             sp.tick = sp.tick.value + 1;
@@ -205,6 +228,7 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
                 return buildColorPickerPopover(sp.doc.background, dark, sp.colorPicker,
                     (ColorRgba c) @safe {
                         sp.doc.background = c;
+                        sp.dirty = true;
                         saveStickyDoc(*sp);
                         sp.tick = sp.tick.value + 1;
                     },

@@ -63,6 +63,7 @@ struct AppSession
     bool isDark;
     void delegate() @safe onHideMain;
     void delegate(NoteDoc) @safe onOpenSticky;
+    void delegate(bool dark) @safe onThemeChanged;
 }
 
 private void initEssentials(ref AppSession s) @trusted
@@ -213,7 +214,7 @@ void wireCatalog(ref AppSession s) @trusted
 void openEditor(ref AppSession s, string id) @trusted
 {
     if (s.editor.store !is null && s.editor.doc.id.length && s.editor.doc.id != id)
-        saveNote(s.editor);
+        saveNoteIfDirty(s.editor);
     s.editor.store = &s.store;
     s.editor.doc = s.store.load(id);
     s.catalog.selectedId = id;
@@ -244,6 +245,7 @@ private void setupOverlays(ref AppSession s, ref DuiApp app) @trusted
                     (ColorRgba c) @safe {
                         pushUndo(sp.editor);
                         sp.editor.doc.background = c;
+                        sp.editor.dirty = true;
                         sp.editor.colorPicker.customDialogOpen = false;
                         saveNote(sp.editor);
                         ap.overlays.close();
@@ -258,6 +260,7 @@ private void setupOverlays(ref AppSession s, ref DuiApp app) @trusted
                 (ColorRgba c) @safe {
                     pushUndo(sp.editor);
                     sp.editor.doc.background = c;
+                    sp.editor.dirty = true;
                     saveNote(sp.editor);
                     ap.requestRebuild();
                 },
@@ -363,14 +366,69 @@ private Widget renderUpdatesPane(ref AppSession s, ref DuiApp app) @trusted
                     saveNotoriousSettings(sp.store.rootDir, sp.settings);
                     ap.requestRebuild();
                 }),
-        ).spacing(8).alignItems(AlignItems.Center),
+        ).spacing(8).flexWrap(FlexWrap.Wrap).width(Length.percent(100)).alignItems(AlignItems.Center),
         Label(format("Default Editor Font Size: %s pt · Bundled Sans: Google Sans", s.settings.fontSize), LabelStyle.caption),
     );
+
+    auto stickyTaskbarCard = settingAnchor(s.deepLink, "settings.sticky_taskbar", Card(
+        Label("Pop-up Sticky Notes Taskbar", LabelStyle.title3),
+        Label("Choose how floating Sticky Note windows appear in the Windows taskbar so you can summon them from behind other apps.", LabelStyle.secondary).wrap(true),
+        HStack(
+            StyledButton("Composite Per-Screen (Default)",
+                s.settings.stickyTaskbarMode != "individual" ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @trusted {
+                    sp.settings.stickyTaskbarMode = "per-screen";
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    version (Windows)
+                    {
+                        import notorious.win32_host : setStickyTaskbarMode;
+                        setStickyTaskbarMode("per-screen");
+                    }
+                    ap.requestRebuild();
+                }, false, s.settings.stickyTaskbarMode != "individual"),
+            StyledButton("Individual Window per Note",
+                s.settings.stickyTaskbarMode == "individual" ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @trusted {
+                    sp.settings.stickyTaskbarMode = "individual";
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    version (Windows)
+                    {
+                        import notorious.win32_host : setStickyTaskbarMode;
+                        setStickyTaskbarMode("individual");
+                    }
+                    ap.requestRebuild();
+                }, false, s.settings.stickyTaskbarMode == "individual"),
+        ).spacing(8).flexWrap(FlexWrap.Wrap).width(Length.percent(100)).alignItems(AlignItems.Center),
+        Label(s.settings.stickyTaskbarMode == "individual"
+            ? "Each open sticky note displays its own taskbar button and icon."
+            : "One grouped taskbar entry per monitor brings every sticky on that display forward together.",
+            LabelStyle.caption).wrap(true),
+    ));
+
+    RenderPolicy curPolicy;
+    curPolicy.fontSmoothing = parseFontSmoothingMode(s.settings.fontSmoothing);
+    curPolicy.vectorSmoothing = parseVectorSmoothingMode(s.settings.vectorSmoothing);
+    app.dew.renderPolicy = curPolicy;
+
+    auto renderingCard = RenderingSettingsCard(curPolicy, (RenderPolicy next) @trusted {
+        sp.settings.fontSmoothing = fontSmoothingString(next.fontSmoothing);
+        sp.settings.vectorSmoothing = vectorSmoothingString(next.vectorSmoothing);
+        ap.dew.renderPolicy = next;
+        saveNotoriousSettings(sp.store.rootDir, sp.settings);
+        version (Windows)
+        {
+            import notorious.win32_host : setGdiFontSmoothing;
+            setGdiFontSmoothing(next.fontSmoothing);
+        }
+        ap.requestRebuild();
+    }, &s.deepLink);
 
     return ScrollArea_("settings-scroll",
         VStack(
             Label("Settings & Diagnostics", LabelStyle.title1),
             appearanceCard,
+            stickyTaskbarCard,
+            renderingCard,
             UpdatesDiagnosticsSection(m, acts, s.updAutoCheck, s.updVerboseLogs, &s.deepLink),
         ).spacing(12).padding(16).width(Length.percent(100)).alignItems(AlignItems.Stretch));
 }
@@ -397,18 +455,18 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         "main-soft-close");
     s.hideCloseBtnId = closeBtn.id;
 
-    // Centered top bar mode slider-throggle: Classic | Grid | Table
+    // Centered top bar mode slider-throggle: Classic | Grid | Canvas
     auto modeOptions = [
         ModeOption("Classic", lucideList()),
         ModeOption("Grid", lucideLayoutGrid()),
-        ModeOption("Table", lucideLayers()),
+        ModeOption("Canvas", lucideLayers()),
     ];
     auto modeThroggle = ModeThroggle(
         "workspace-mode",
         modeOptions,
         cast(size_t) s.workspaceMode,
         (size_t idx) @trusted {
-            const next = idx <= cast(size_t) WorkspaceMode.table ? cast(WorkspaceMode) idx : WorkspaceMode.classic;
+            const next = idx <= cast(size_t) WorkspaceMode.canvas ? cast(WorkspaceMode) idx : WorkspaceMode.classic;
             sp.workspaceMode = next;
             sp.screen = Screen.workspace;
             sp.settings.workspaceMode = workspaceModeString(next);
@@ -425,17 +483,15 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
             Spacer().windowDragRegion(true),
             modeThroggle,
             Spacer().windowDragRegion(true),
-            VectorIconButton(s.isDark ? &iconSun : &iconMoon, () @trusted {
+            VectorIconButton(s.isDark ? lucideSun() : lucideMoon(), () @trusted {
                 sp.isDark = !sp.isDark;
                 sp.settings.hasThemeOverride = true;
                 sp.settings.isDark = sp.isDark;
                 saveNotoriousSettings(sp.store.rootDir, sp.settings);
                 ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
+                if (sp.onThemeChanged !is null)
+                    sp.onThemeChanged(sp.isDark);
                 ap.requestRebuild();
-            }),
-            VectorIconButton(&iconSettingsCog, () @trusted {
-                sp.screen = Screen.settings;
-                sp.tick = sp.tick.value + 1;
             }),
             closeBtn,
         )
@@ -524,7 +580,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
             mainPane = VStack(buildGridBoard(s.catalog, s.isDark, contentAvailW, openFromBoard, popOutFromBoard))
                 .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
             break;
-        case WorkspaceMode.table:
+        case WorkspaceMode.canvas:
             mainPane = VStack(buildTableBoard(s.catalog, s.tableBoard, s.isDark, contentAvailW,
                     openFromBoard, popOutFromBoard, repaintBoard))
                 .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
@@ -578,6 +634,7 @@ void bindEditorStates(ref DuiApp app, ref EditorState ed) @safe
     app.bind(ed.bodyText);
     app.bind(ed.newChecklistText);
     app.bind(ed.canvasQuickText);
+    app.bind(ed.activeCanvasTextVal);
     app.bind(ed.status);
     app.bind(ed.fontSize);
     app.bind(ed.bold);
@@ -705,8 +762,8 @@ int runSelfTest(ref NoteStore userStore) @trusted
     session.screen = Screen.workspace;
     session.workspaceMode = WorkspaceMode.grid;
     checkScreen("Grid Mode (1280x800)");
-    session.workspaceMode = WorkspaceMode.table;
-    checkScreen("Table Mode (1280x800)");
+    session.workspaceMode = WorkspaceMode.canvas;
+    checkScreen("Canvas Board Mode (1280x800)");
     session.workspaceMode = WorkspaceMode.classic;
     session.isDark = true;
     app.theme.setMode(ThemeMode.dark);
@@ -843,8 +900,11 @@ int dumpVisualShots(ref NoteStore userStore, string outDir) @trusted
     snapMain("notorious_workspace_light_150.png", Screen.workspace, false, 1.5f);
     snapMain("notorious_grid_light_100.png", Screen.workspace, false, 1.0f, "", 1180f, 760f, WorkspaceMode.grid);
     snapMain("notorious_grid_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.grid);
-    snapMain("notorious_table_light_100.png", Screen.workspace, false, 1.0f, "", 1180f, 760f, WorkspaceMode.table);
-    snapMain("notorious_table_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.table);
+    snapMain("notorious_canvas_board_light_100.png", Screen.workspace, false, 1.0f, "", 1180f, 760f, WorkspaceMode.canvas);
+    snapMain("notorious_canvas_board_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.canvas);
+    switchToCanvas(session.editor);
+    snapMain("notorious_canvas_editor_dark_100.png", Screen.workspace, true, 1.0f, "", 1180f, 760f, WorkspaceMode.classic);
+    switchToText(session.editor, NoteMode.text);
     snapMain("notorious_popover_dark_100.png", Screen.workspace, true, 1.0f, "copy-menu");
     snapMain("notorious_color_picker_dark_100.png", Screen.workspace, true, 1.0f, "color-picker");
     toggleChecklistConversion(session.editor);
@@ -894,7 +954,7 @@ version (NotoriousWindowed)
         version (Windows)
         {
             import notorious.win32_host : Win32HostWindow, systemPrefersDark, openOrFocusStickyWindow,
-                acquireNotoriousSingleInstance;
+                acquireNotoriousSingleInstance, setGdiFontSmoothing, setStickyTaskbarMode;
 
             auto singleGuard = acquireNotoriousSingleInstance(initialOpenId);
             if (singleGuard.alreadyRunning)
@@ -912,6 +972,10 @@ version (NotoriousWindowed)
             DuiApp app;
             app.scrollbars.style = session.settings.scrollbarStyle == "macos"
                 ? ScrollbarStyle.macOsOverlay : ScrollbarStyle.proximityExpand;
+            app.dew.renderPolicy.fontSmoothing = parseFontSmoothingMode(session.settings.fontSmoothing);
+            app.dew.renderPolicy.vectorSmoothing = parseVectorSmoothingMode(session.settings.vectorSmoothing);
+            setGdiFontSmoothing(app.dew.renderPolicy.fontSmoothing);
+            setStickyTaskbarMode(session.settings.stickyTaskbarMode);
             bindAllSession(app, session);
             auto sp = &session;
             auto ap = &app;
@@ -919,6 +983,11 @@ version (NotoriousWindowed)
             app.theme.reset(session.isDark ? ThemeMode.dark : ThemeMode.light);
 
             auto win = new Win32HostWindow(&app);
+            session.onThemeChanged = (bool dark) @trusted {
+                win.syncWindowBackground(ap.theme.current.colors.windowBackground);
+                win.startAnimTimer();
+                win.invalidate();
+            };
             win.onActivateFromSecondInstance = (string id) @trusted {
                 sp.store.invalidateCache();
                 sp.tableBoard.noteOrderCache = null;
@@ -946,7 +1015,7 @@ version (NotoriousWindowed)
                         win.invalidate();
                     });
             };
-            win.onBeforeHide = () @safe { saveNote(sp.editor); };
+            win.onBeforeHide = () @safe { saveNoteIfDirty(sp.editor); };
             win.onNewStickyFromTray = () @trusted {
                 auto n = newNote("Sticky Note", "Inbox", false);
                 sp.store.save(n);
@@ -990,6 +1059,8 @@ version (NotoriousWindowed)
                     return;
                 sp.isDark = dark;
                 ap.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
+                win.syncWindowBackground(ap.theme.current.colors.windowBackground);
+                win.startAnimTimer();
                 ap.requestRebuild();
                 win.invalidate();
             };
@@ -1059,4 +1130,169 @@ version (Windows) unittest
     auto g3 = acquireNotoriousSingleInstance(null, name, null);
     assert(!g3.alreadyRunning && g3.handle !is null);
     g3.release();
+}
+
+unittest
+{
+    // Regression checks: main UI clicks/dropdowns, ModeThroggle caption hit-test,
+    // click-without-edit list ordering preservation, and inline Canvas text editing.
+    import std.algorithm : canFind;
+
+    auto store = openIsolatedAuditStore("host-ui-reg-ut");
+    auto firstNote = store.listAll()[0];
+    auto noteB = newNote("Second Note", "Inbox", false);
+    noteB.bodyText = "Body B line 1\n\nBody B paragraph 2";
+    store.save(noteB);
+
+    const beforeOrder = store.listAll();
+    assert(beforeOrder.length >= 2);
+    const iso0 = beforeOrder[0].updatedIso;
+    const iso1 = beforeOrder[1].updatedIso;
+    const id0 = beforeOrder[0].id;
+    const id1 = beforeOrder[1].id;
+
+    AppSession session;
+    session.store = store;
+    wireCatalog(session);
+
+    DuiApp app;
+    bindAllSession(app, session);
+    auto sp = &session;
+    auto ap = &app;
+    app.init((ref UiBuilder ui) @trusted { return buildRoot(*sp, *ap); }, new SoftwareBackend(1180, 760));
+
+    void syncLayout()
+    {
+        app.dew.resize(1180, 760);
+        app.rebuild();
+        fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+        layoutTree(app.dew.ui.store, app.dew.root, 1180, 760);
+        clampScrollAreas(app.dew.ui.store);
+        layoutTree(app.dew.ui.store, app.dew.root, 1180, 760);
+        app.markLayoutValid();
+        app.frame(0);
+    }
+
+    syncLayout();
+
+    // Clicking between notes without editing must preserve list ordering & updatedIso
+    openEditor(session, id1);
+    openEditor(session, id0);
+    const afterSwitchOrder = store.listAll();
+    assert(afterSwitchOrder[0].id == id0 && afterSwitchOrder[1].id == id1);
+    assert(afterSwitchOrder[0].updatedIso == iso0 && afterSwitchOrder[1].updatedIso == iso1);
+
+    // Clicking ModeThroggle "Grid" & "Canvas" must hit as HitTestRole.client and switch modes
+    bool findCenterOfText(string needle, out float cx, out float cy)
+    {
+        foreach (ref n; app.dew.ui.store.nodes)
+        {
+            if ((n.kind == NodeKind.Text || n.kind == NodeKind.Button) && n.text == needle)
+            {
+                cx = n.x + n.w * 0.5f;
+                cy = n.y + n.h * 0.5f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    float gx, gy;
+    assert(findCenterOfText("Grid", gx, gy));
+    assert(hitTestWindowRole(app.dew.ui.store, app.dew.root, gx, gy) == HitTestRole.client);
+    app.tap(gx, gy);
+    syncLayout();
+    assert(session.workspaceMode == WorkspaceMode.grid);
+
+    float kx, ky;
+    assert(findCenterOfText("Canvas", kx, ky));
+    assert(hitTestWindowRole(app.dew.ui.store, app.dew.root, kx, ky) == HitTestRole.client);
+    app.tap(kx, ky);
+    syncLayout();
+    assert(session.workspaceMode == WorkspaceMode.canvas);
+
+    // Switch back to Classic via top-bar throggle
+    float clx, cly;
+    assert(findCenterOfText("Classic", clx, cly));
+    app.tap(clx, cly);
+    syncLayout();
+    assert(session.workspaceMode == WorkspaceMode.classic);
+
+    // Verify no duplicate top-right Settings icon exists inside the top bar (y < 44)
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && n.y < 44f)
+            assert(n.icon.name != "settings" && n.icon.name != "settings-cog");
+    }
+
+    // Color picker dropdown opens cleanly on tap (main UI bug fix)
+    bool tappedColor = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == "chevron-down" && n.y > 44f)
+        {
+            app.tap(n.x + n.w * 0.5f, n.y + n.h * 0.5f);
+            tappedColor = true;
+            break;
+        }
+    }
+    assert(tappedColor && app.overlays.activeId == "color-picker");
+    app.overlays.close();
+    syncLayout();
+
+    // Copy SplitButton dropdown opens cleanly on tap
+    bool tappedCopyMenu = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == "ellipsis-vertical" && n.y > 44f)
+        {
+            app.tap(n.x + n.w * 0.5f, n.y + n.h * 0.5f);
+            tappedCopyMenu = true;
+            break;
+        }
+    }
+    assert(tappedCopyMenu && app.overlays.activeId == "copy-menu");
+    app.overlays.close();
+    syncLayout();
+
+    // Light/dark top-bar switcher works
+    const prevDark = session.isDark;
+    bool tappedTheme = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && (n.icon.name == "sun" || n.icon.name == "moon") && n.y < 44f)
+        {
+            app.tap(n.x + n.w * 0.5f, n.y + n.h * 0.5f);
+            tappedTheme = true;
+            break;
+        }
+    }
+    assert(tappedTheme && session.isDark != prevDark);
+    syncLayout();
+
+    // Pin button toggles doc.pinned
+    const prevPinned = session.editor.doc.pinned;
+    bool tappedPin = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && (n.icon.name == "pin" || n.icon.name == "pin-off") && n.y > 44f && n.x > 400f)
+        {
+            app.tap(n.x + n.w * 0.5f, n.y + n.h * 0.5f);
+            tappedPin = true;
+            break;
+        }
+    }
+    assert(tappedPin && session.editor.doc.pinned != prevPinned);
+    syncLayout();
+
+    // Editor Canvas mode supports inline editing of existing text blocks
+    openEditor(session, noteB.id);
+    switchToCanvas(session.editor);
+    assert(session.editor.doc.mode == NoteMode.canvas);
+    assert(session.editor.doc.canvasTexts.length == 2);
+    assert(session.editor.activeCanvasTextIdx == 0);
+    session.editor.activeCanvasTextVal = "Edited directly in Canvas";
+    syncToDoc(session.editor);
+    assert(session.editor.doc.canvasTexts[0].text == "Edited directly in Canvas");
+    assert(session.editor.doc.bodyText.canFind("Edited directly in Canvas"));
 }

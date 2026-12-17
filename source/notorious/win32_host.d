@@ -26,6 +26,9 @@ import notorious.ui_kit;
 private enum UINT WM_NCCALCSIZE_ = 0x0083;
 private enum UINT WM_NCHITTEST_ = 0x0084;
 private enum UINT WM_NCACTIVATE_ = 0x0086;
+private enum UINT WM_ACTIVATE_ = 0x0006;
+private enum UINT WM_SYSCOMMAND_ = 0x0112;
+private enum UINT WM_EXITSIZEMOVE_ = 0x0232;
 private enum UINT WM_RBUTTONUP_ = 0x0205;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
@@ -33,12 +36,25 @@ private enum UINT WM_COPYDATA_ = 0x004A;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT WM_APP_TRAY = WM_APP + 2;
 private enum UINT WM_APP_ACTIVATE = WM_APP + 3;
+private enum UINT WM_APP_REMINIMIZE = WM_APP + 4;
 private enum ULONG_PTR COPYDATA_OPEN_NOTE = 0x4E4F5445;
 private enum DWORD ERROR_ALREADY_EXISTS_ = 183;
 private enum UINT_PTR TIMER_ANIM = 1;
 private enum UINT_PTR TIMER_TICK = 2;
+private enum int NONANTIALIASED_QUALITY_ = 3;
 private enum int ANTIALIASED_QUALITY_ = 4;
+private enum int CLEARTYPE_QUALITY_ = 5;
 private enum int CLEARTYPE_NATURAL_QUALITY_ = 6;
+private enum int GWL_EXSTYLE_ = -20;
+private enum DWORD WS_EX_TOOLWINDOW_ = 0x00000080;
+private enum DWORD WS_EX_APPWINDOW_ = 0x00040000;
+private enum UINT RDW_INVALIDATE_ = 0x0001;
+private enum UINT RDW_NOERASE_ = 0x0020;
+private enum UINT RDW_UPDATENOW_ = 0x0100;
+private enum WPARAM SC_RESTORE_ = 0xF120;
+private enum WORD WA_INACTIVE_ = 0;
+private enum int SW_SHOWMINNOACTIVE_ = 7;
+private enum int BLACK_BRUSH_ = 4;
 private enum DWORD FR_PRIVATE_ = 0x10;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
@@ -149,6 +165,12 @@ extern (Windows) nothrow @nogc
     int AddFontResourceExW(LPCWSTR, DWORD, PVOID);
     HANDLE CreateMutexW(void*, BOOL, LPCWSTR);
     BOOL AllowSetForegroundWindow(DWORD);
+    HBRUSH CreateSolidBrush(COLORREF);
+    HGDIOBJ GetStockObject(int);
+    BOOL RedrawWindow(HWND, const(RECT)*, HRGN, UINT);
+    BOOL SetWindowTextW(HWND, LPCWSTR);
+    ptrdiff_t SetWindowLongPtrW(HWND, int, ptrdiff_t);
+    ptrdiff_t GetWindowLongPtrW(HWND, int);
 }
 
 /// Process-wide Win32 named-mutex guard enforcing a single Notorious instance.
@@ -231,6 +253,29 @@ private void enableRimlessChrome(HWND hwnd) @trusted nothrow
     }
 }
 
+private void applyDwmBackdropColor(HWND hwnd, ColorRgba col) @trusted nothrow
+{
+    if (hwnd is null)
+        return;
+    if (!gDwmLoaded)
+    {
+        gDwmLoaded = true;
+        auto dwm = LoadLibraryW("dwmapi.dll"w.ptr);
+        if (dwm !is null)
+        {
+            pDwmSetAttr = cast(DwmSetAttrFn) GetProcAddress(dwm, "DwmSetWindowAttribute");
+            pDwmExtend = cast(DwmExtendFrameFn) GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+        }
+    }
+    if (pDwmSetAttr !is null)
+    {
+        BOOL dark = relativeLuminance(col) < 0.5f ? TRUE : FALSE;
+        pDwmSetAttr(hwnd, 20, &dark, BOOL.sizeof); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        DWORD cap = RGB(col.r, col.g, col.b);
+        pDwmSetAttr(hwnd, 35, &cap, DWORD.sizeof); // DWMWA_CAPTION_COLOR
+    }
+}
+
 private HICON loadNotoriousIcon(HINSTANCE hInst) @trusted nothrow
 {
     try
@@ -275,6 +320,77 @@ private __gshared HDC gMeasureDc;
 private __gshared float gMeasureScale = 1.0f;
 private __gshared const(char)[] gDefaultUiFont;
 private __gshared bool gBundledFontsLoaded;
+private __gshared FontSmoothingMode gFontSmoothingMode = FontSmoothingMode.osDefault;
+private __gshared int gResolvedFontQuality = -1;
+
+private int resolveWin32FontQuality(FontSmoothingMode mode) @trusted @nogc nothrow
+{
+    FontSmoothingMode effective = mode;
+    if (effective == FontSmoothingMode.osDefault)
+    {
+        enum UINT SPI_GETFONTSMOOTHING_ = 0x004A;
+        enum UINT SPI_GETFONTSMOOTHINGTYPE_ = 0x200A;
+        enum UINT FE_FONTSMOOTHINGSTANDARD_ = 1;
+        enum UINT FE_FONTSMOOTHINGCLEARTYPE_ = 2;
+
+        BOOL enabled = 1;
+        SystemParametersInfoW(SPI_GETFONTSMOOTHING_, 0, &enabled, 0);
+        if (!enabled)
+            effective = FontSmoothingMode.aliased;
+        else
+        {
+            UINT st = FE_FONTSMOOTHINGCLEARTYPE_;
+            SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE_, 0, &st, 0);
+            effective = st == FE_FONTSMOOTHINGSTANDARD_
+                ? FontSmoothingMode.grayscale
+                : FontSmoothingMode.subpixel;
+        }
+    }
+    final switch (effective)
+    {
+    case FontSmoothingMode.osDefault:
+    case FontSmoothingMode.subpixel:
+        return CLEARTYPE_NATURAL_QUALITY_;
+    case FontSmoothingMode.subpixelGridFit:
+        return CLEARTYPE_QUALITY_;
+    case FontSmoothingMode.grayscale:
+        return ANTIALIASED_QUALITY_;
+    case FontSmoothingMode.aliased:
+        return NONANTIALIASED_QUALITY_;
+    }
+}
+
+void setGdiFontSmoothing(FontSmoothingMode mode) @trusted @nogc nothrow
+{
+    const nextQ = resolveWin32FontQuality(mode);
+    const changed = (gFontSmoothingMode != mode) || (gResolvedFontQuality != nextQ);
+    gFontSmoothingMode = mode;
+    gResolvedFontQuality = nextQ;
+    if (!changed)
+        return;
+    foreach (ref pair; gDefaultFontCache)
+    {
+        foreach (ref f; pair)
+        {
+            if (f !is null)
+            {
+                DeleteObject(f);
+                f = null;
+            }
+        }
+    }
+    foreach (i; 0 .. gNamedFontCount)
+    {
+        if (gNamedFontCache[i].font !is null)
+        {
+            DeleteObject(gNamedFontCache[i].font);
+            gNamedFontCache[i].font = null;
+        }
+    }
+    gNamedFontCount = 0;
+    gNamedFontNextEvict = 0;
+    gMeasureCache[] = GdiMeasureCacheEntry.init;
+}
 
 void loadBundledFonts() @trusted nothrow
 {
@@ -309,7 +425,7 @@ void loadBundledFonts() @trusted nothrow
 private bool fontExistsOnSystem(HDC dc, wstring faceW) @trusted @nogc nothrow
 {
     auto f = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_SWISS,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY_, DEFAULT_PITCH | FF_SWISS,
         faceW.ptr);
     if (f is null)
         return false;
@@ -360,6 +476,9 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
         px = 1;
     if (px > 512)
         px = 512;
+    if (gResolvedFontQuality < 0)
+        gResolvedFontQuality = resolveWin32FontQuality(gFontSmoothingMode);
+    const qual = gResolvedFontQuality;
     if (!family.length && px <= 256)
     {
         auto cached = gDefaultFontCache[px][bold ? 1 : 0];
@@ -370,7 +489,7 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
         const wn = utf8ToUtf16(defName, wbuf[0 .. $ - 1]);
         wbuf[wn] = 0;
         auto f = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_SWISS,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, qual, DEFAULT_PITCH | FF_SWISS,
             wbuf.ptr);
         gDefaultFontCache[px][bold ? 1 : 0] = f;
         return f;
@@ -388,7 +507,7 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
     const wn = utf8ToUtf16(fam, wbuf[0 .. $ - 1]);
     wbuf[wn] = 0;
     auto f = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_DONTCARE,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, qual, DEFAULT_PITCH | FF_DONTCARE,
         wbuf.ptr);
     if (gNamedFontCount < gNamedFontCache.length)
     {
@@ -558,6 +677,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
     ThumbRect[] delegate() overlays;
     ColorRgba overlayColor = ColorRgba.rgba(140, 140, 155, 160);
     float overlayScale = 1.0f;
+    VectorSmoothingMode activeVectorMode = VectorSmoothingMode.osDefault;
 
     HDC memDc;
     HBITMAP dib;
@@ -663,6 +783,8 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
 
     override void present(ref DisplayList list, uint w, uint h) @trusted
     {
+        setGdiFontSmoothing(list.renderPolicy.fontSmoothing);
+        activeVectorMode = list.renderPolicy.vectorSmoothing;
         resize(w, h);
         if (bits is null)
             return;
@@ -679,12 +801,12 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
             {
             case DrawOp.FillRect:
                 flushGdi();
-                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, 0, 0, cmd.color);
+                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, 0, 0, cmd.color, cmd.hasGradient, cmd.color2, cmd.gradAngleDeg);
                 rrX = float.nan;
                 break;
             case DrawOp.FillRoundedRect:
                 flushGdi();
-                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.param, 0, cmd.color);
+                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.param, 0, cmd.color, cmd.hasGradient, cmd.color2, cmd.gradAngleDeg);
                 rrX = cmd.x; rrY = cmd.y; rrW = cmd.w; rrH = cmd.h; rrR = cmd.param;
                 break;
             case DrawOp.StrokeRect:
@@ -693,7 +815,8 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
                     float r = cmd.cornerRadius;
                     if (r <= 0 && rrX == rrX && near(rrX, cmd.x) && near(rrY, cmd.y) && near(rrW, cmd.w) && near(rrH, cmd.h))
                         r = rrR;
-                    coverRect(cmd.x, cmd.y, cmd.w, cmd.h, r, cmd.param > 0 ? cmd.param : 1, cmd.color);
+                    coverRect(cmd.x, cmd.y, cmd.w, cmd.h, r, cmd.param > 0 ? cmd.param : 1,
+                        cmd.color, cmd.hasGradient, cmd.color2, cmd.gradAngleDeg);
                 }
                 break;
             case DrawOp.FillCircle:
@@ -855,7 +978,10 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
 
     private void blend(size_t idx, ColorRgba c, float cov) @trusted @nogc nothrow
     {
-        const a = cast(int)(c.a * cov + 0.5f);
+        float effCov = cov;
+        if (activeVectorMode == VectorSmoothingMode.crisp)
+            effCov = cov >= 0.5f ? 1.0f : 0.0f;
+        const a = cast(int)(c.a * effCov + 0.5f);
         if (a <= 0)
             return;
         if (a >= 255)
@@ -865,15 +991,38 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         }
         const d = bits[idx];
         const dr = (d >> 16) & 0xFF, dg = (d >> 8) & 0xFF, db = d & 0xFF;
-        const r = (c.r * a + dr * (255 - a)) / 255;
-        const g = (c.g * a + dg * (255 - a)) / 255;
-        const b = (c.b * a + db * (255 - a)) / 255;
-        bits[idx] = (r << 16) | (g << 8) | b;
+        if (activeVectorMode == VectorSmoothingMode.srgbAA)
+        {
+            const r = (c.r * a + dr * (255 - a)) / 255;
+            const g = (c.g * a + dg * (255 - a)) / 255;
+            const b = (c.b * a + db * (255 - a)) / 255;
+            bits[idx] = (r << 16) | (g << 8) | b;
+            return;
+        }
+        // Linear-light gamma-2.0 blend for crisp, non-washed-out thin icons & strokes
+        const fa = a / 255.0f;
+        const ia = 1.0f - fa;
+        const uint r = cast(uint)(sqrt((cast(float)(c.r * c.r) * fa + cast(float)(dr * dr) * ia)) + 0.5f);
+        const uint g = cast(uint)(sqrt((cast(float)(c.g * c.g) * fa + cast(float)(dg * dg) * ia)) + 0.5f);
+        const uint b = cast(uint)(sqrt((cast(float)(c.b * c.b) * fa + cast(float)(db * db) * ia)) + 0.5f);
+        bits[idx] = ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
     }
 
-    private void coverRect(float x, float y, float w, float h, float r, float ring, ColorRgba c) @trusted @nogc nothrow
+    private static ColorRgba sampleGrad(float t, ColorRgba c1, ColorRgba c2) @safe @nogc pure nothrow
     {
-        if (w <= 0 || h <= 0 || c.a == 0)
+        const u = clamp01(t);
+        const iu = 1.0f - u;
+        return ColorRgba(
+            cast(ubyte)(c1.r * iu + c2.r * u + 0.5f),
+            cast(ubyte)(c1.g * iu + c2.g * u + 0.5f),
+            cast(ubyte)(c1.b * iu + c2.b * u + 0.5f),
+            cast(ubyte)(c1.a * iu + c2.a * u + 0.5f));
+    }
+
+    private void coverRect(float x, float y, float w, float h, float r, float ring, ColorRgba c,
+        bool hasGrad = false, ColorRgba c2 = ColorRgba.init, float angleDeg = 90f) @trusted @nogc nothrow
+    {
+        if (w <= 0 || h <= 0 || (!hasGrad && c.a == 0) || (hasGrad && c.a == 0 && c2.a == 0))
             return;
         r = max(0f, min(r, min(w, h) * 0.5f));
         const cl = clips[clipDepth - 1];
@@ -884,7 +1033,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         if (x0 >= x1 || y0 >= y1)
             return;
 
-        if (ring <= 0 && r <= 0.5f && c.a == 255)
+        if (!hasGrad && ring <= 0 && r <= 0.5f && c.a == 255)
         {
             const fx0 = max(x0, cast(int)(x + 0.5f));
             const fx1 = min(x1, cast(int)(x + w + 0.5f));
@@ -907,14 +1056,33 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         const int skipY0 = max(y0, cast(int)(y + max(r, ring) + 1.5f));
         const int skipY1 = min(y1, cast(int)(y + h - max(r, ring) - 1.5f));
         const bool canSkipInterior = skipX0 < skipX1 && skipY0 < skipY1;
-        const bool opaque = c.a == 255;
+        const bool opaque = !hasGrad && c.a == 255;
         const uint packed = pack(c);
+
+        import std.math : cos, sin;
+        float gxDir = 0, gyDir = 1;
+        if (hasGrad)
+        {
+            const rad = angleDeg * (3.14159265f / 180.0f);
+            gxDir = cos(rad);
+            gyDir = sin(rad);
+        }
+
+        ColorRgba colAt(float fx, float fy) @safe @nogc pure nothrow
+        {
+            if (!hasGrad)
+                return c;
+            const nx = w > 0 ? (fx - x) / w - 0.5f : 0f;
+            const ny = h > 0 ? (fy - y) / h - 0.5f : 0f;
+            const t = (nx * gxDir + ny * gyDir) + 0.5f;
+            return sampleGrad(t, c, c2);
+        }
 
         foreach (py; y0 .. y1)
         {
             const fy = py + 0.5f;
             const size_t row = cast(size_t) py * width;
-            if (ring <= 0 && opaque && canSkipInterior && py >= skipY0 && py < skipY1)
+            if (!hasGrad && ring <= 0 && opaque && canSkipInterior && py >= skipY0 && py < skipY1)
             {
                 foreach (px; x0 .. skipX0)
                 {
@@ -939,7 +1107,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
                     float cov = rrCoverage(fx, fy, x, y, w, h, r)
                         - rrCoverage(fx, fy, x + ring, y + ring, w - ring * 2, h - ring * 2, ir);
                     if (cov > 0.002f)
-                        blend(row + px, c, cov > 1 ? 1 : cov);
+                        blend(row + px, colAt(fx, fy), cov > 1 ? 1 : cov);
                 }
                 foreach (px; skipX1 .. x1)
                 {
@@ -947,7 +1115,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
                     float cov = rrCoverage(fx, fy, x, y, w, h, r)
                         - rrCoverage(fx, fy, x + ring, y + ring, w - ring * 2, h - ring * 2, ir);
                     if (cov > 0.002f)
-                        blend(row + px, c, cov > 1 ? 1 : cov);
+                        blend(row + px, colAt(fx, fy), cov > 1 ? 1 : cov);
                 }
                 continue;
             }
@@ -958,7 +1126,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
                 if (ring > 0)
                     cov -= rrCoverage(fx, fy, x + ring, y + ring, w - ring * 2, h - ring * 2, ir);
                 if (cov > 0.002f)
-                    blend(row + px, c, cov > 1 ? 1 : cov);
+                    blend(row + px, colAt(fx, fy), cov > 1 ? 1 : cov);
             }
         }
     }
@@ -1214,19 +1382,232 @@ private __gshared IWin32Handler[HWND] gWindowMap;
 private __gshared IWin32Handler gCreatingHandler;
 private __gshared Win32HostWindow gWin32Host;
 private __gshared StickyHostWindow[string] gStickyWindows;
+private __gshared StickyScreenAnchor[HMONITOR] gScreenAnchors;
+private __gshared string gStickyTaskbarMode = "per-screen";
 private __gshared bool gMainClassRegistered;
 private __gshared bool gStickyClassRegistered;
+private __gshared bool gAnchorClassRegistered;
 
-void bringStickyWindowsToFront() @trusted
+private void summonStickiesOnMonitor(HMONITOR mon) @trusted
 {
+    StickyHostWindow[] matches;
+    foreach (_, sw; gStickyWindows)
+    {
+        if (sw is null || sw.hwnd is null)
+            continue;
+        auto m = MonitorFromWindow(sw.hwnd, MONITOR_DEFAULTTONEAREST_);
+        if (mon is null || m == mon)
+            matches ~= sw;
+    }
+    if (!matches.length)
+        return;
+    foreach (sw; matches)
+    {
+        ShowWindow(sw.hwnd, SW_SHOW);
+        if (IsIconic(sw.hwnd))
+            ShowWindow(sw.hwnd, SW_RESTORE);
+    }
+    foreach (sw; matches)
+        SetWindowPos(sw.hwnd, null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetForegroundWindow(matches[$ - 1].hwnd);
+    foreach (sw; matches)
+        sw.invalidate();
+}
+
+private void closeStickiesOnMonitor(HMONITOR mon) @trusted
+{
+    foreach (_, sw; gStickyWindows.dup)
+    {
+        if (sw is null || sw.hwnd is null)
+            continue;
+        if (mon is null || MonitorFromWindow(sw.hwnd, MONITOR_DEFAULTTONEAREST_) == mon)
+            sw.closeSticky();
+    }
+}
+
+final class StickyScreenAnchor : IWin32Handler
+{
+    HWND hwnd;
+    HMONITOR mon;
+    bool restoring;
+
+    this(HMONITOR m) @trusted
+    {
+        mon = m;
+    }
+
+    bool create(int monitorIndex, size_t count) @trusted
+    {
+        auto hInst = GetModuleHandleW(null);
+        auto icon = loadNotoriousIcon(hInst);
+        if (!gAnchorClassRegistered)
+        {
+            WNDCLASSEXW wc;
+            wc.cbSize = WNDCLASSEXW.sizeof;
+            wc.lpfnWndProc = &wndProc;
+            wc.hInstance = hInst;
+            wc.hIcon = icon;
+            wc.hIconSm = icon;
+            wc.hbrBackground = cast(HBRUSH) GetStockObject(BLACK_BRUSH_);
+            wc.lpszClassName = "DesktopToolingNotoriousStickyAnchor"w.ptr;
+            RegisterClassExW(&wc);
+            gAnchorClassRegistered = true;
+        }
+        MONITORINFO_ mi;
+        mi.cbSize = MONITORINFO_.sizeof;
+        int ax = 0, ay = 0;
+        if (mon !is null && GetMonitorInfoW(mon, &mi))
+        {
+            ax = mi.rcWork.left;
+            ay = mi.rcWork.top;
+        }
+        auto title = formatAnchorTitle(monitorIndex, count);
+        gCreatingHandler = this;
+        hwnd = CreateWindowExW(
+            WS_EX_APPWINDOW_,
+            "DesktopToolingNotoriousStickyAnchor"w.ptr,
+            title.toUTF16z,
+            WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX,
+            ax, ay, 1, 1, null, null, hInst, null);
+        gCreatingHandler = null;
+        if (hwnd is null)
+            return false;
+        gWindowMap[hwnd] = this;
+        if (icon !is null)
+        {
+            SendMessageW(hwnd, WM_SETICON_, ICON_BIG_, cast(LPARAM) icon);
+            SendMessageW(hwnd, WM_SETICON_, ICON_SMALL_, cast(LPARAM) icon);
+        }
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE_);
+        return true;
+    }
+
+    void updateTitle(int monitorIndex, size_t count) @trusted
+    {
+        if (hwnd !is null)
+            SetWindowTextW(hwnd, formatAnchorTitle(monitorIndex, count).toUTF16z);
+    }
+
+    private static string formatAnchorTitle(int monitorIndex, size_t count) @trusted
+    {
+        import std.format : format;
+        if (gScreenAnchors.length > 1)
+            return format("Notorious Stickies (Display %s · %s)", monitorIndex, count);
+        return count == 1 ? "Notorious Stickies (1)" : format("Notorious Stickies (%s)", count);
+    }
+
+    LRESULT handleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) @trusted
+    {
+        switch (msg)
+        {
+        case WM_SYSCOMMAND_:
+            if ((wp & 0xFFF0) == SC_RESTORE_)
+            {
+                summonStickiesOnMonitor(mon);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATE_:
+            if (LOWORD(wp) != WA_INACTIVE_)
+            {
+                summonStickiesOnMonitor(mon);
+                PostMessageW(hwnd, WM_APP_REMINIMIZE, 0, 0);
+                return 0;
+            }
+            break;
+        case WM_APP_REMINIMIZE:
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE_);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_CLOSE:
+            closeStickiesOnMonitor(mon);
+            return 0;
+        case WM_DESTROY:
+            gWindowMap.remove(hwnd);
+            if (mon in gScreenAnchors)
+                gScreenAnchors.remove(mon);
+            hwnd = null;
+            return 0;
+        default:
+            break;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void syncStickyScreenAnchors() @trusted
+{
+    if (gStickyTaskbarMode == "individual")
+    {
+        foreach (m, a; gScreenAnchors.dup)
+        {
+            if (a !is null && a.hwnd !is null)
+                DestroyWindow(a.hwnd);
+            gScreenAnchors.remove(m);
+        }
+        return;
+    }
+
+    size_t[HMONITOR] counts;
+    HMONITOR[] order;
+    foreach (_, sw; gStickyWindows)
+    {
+        if (sw is null || sw.hwnd is null)
+            continue;
+        auto m = MonitorFromWindow(sw.hwnd, MONITOR_DEFAULTTONEAREST_);
+        if (m !in counts)
+            order ~= m;
+        counts[m] = counts.get(m, 0) + 1;
+    }
+    foreach (m, a; gScreenAnchors.dup)
+    {
+        if (m !in counts)
+        {
+            if (a !is null && a.hwnd !is null)
+                DestroyWindow(a.hwnd);
+            gScreenAnchors.remove(m);
+        }
+    }
+    foreach (idx, m; order)
+    {
+        const cnt = counts[m];
+        if (auto p = m in gScreenAnchors)
+        {
+            if (*p !is null && (*p).hwnd !is null)
+                (*p).updateTitle(cast(int)(idx + 1), cnt);
+        }
+        else
+        {
+            auto anc = new StickyScreenAnchor(m);
+            gScreenAnchors[m] = anc;
+            if (!anc.create(cast(int)(idx + 1), cnt))
+                gScreenAnchors.remove(m);
+        }
+    }
+    foreach (idx, m; order)
+    {
+        if (auto p = m in gScreenAnchors)
+            if (*p !is null && (*p).hwnd !is null)
+                (*p).updateTitle(cast(int)(idx + 1), counts[m]);
+    }
+}
+
+void setStickyTaskbarMode(string mode) @trusted
+{
+    auto norm = mode == "individual" ? "individual" : "per-screen";
+    gStickyTaskbarMode = norm;
     foreach (_, sw; gStickyWindows)
     {
         if (sw !is null && sw.hwnd !is null)
-        {
-            ShowWindow(sw.hwnd, SW_SHOW);
-            SetForegroundWindow(sw.hwnd);
-        }
+            sw.applyTaskbarStyle(norm == "individual");
     }
+    syncStickyScreenAnchors();
+}
+
+void bringStickyWindowsToFront() @trusted
+{
+    summonStickiesOnMonitor(null);
 }
 
 void openOrFocusStickyWindow(ref NoteStore store, NoteDoc doc,
@@ -1245,6 +1626,7 @@ void openOrFocusStickyWindow(ref NoteStore store, NoteDoc doc,
     if (sw.create())
     {
         gStickyWindows[doc.id] = sw;
+        syncStickyScreenAnchors();
         sw.show();
     }
 }
@@ -1260,10 +1642,12 @@ final class Win32HostWindow : IWin32Handler
     float scale = 1.0f;
     float lastX = -1, lastY = -1;
     bool buttonHeld;
-    NodeId downNode;
     int dispatchDepth;
     ulong lastFrameTick;
     bool animTimerActive;
+    bool hasPaintedOnce;
+    HBRUSH bgBrush;
+    ColorRgba syncedBg = ColorRgba.rgb(0, 0, 0);
     wchar pendingHigh;
     Mutex qLock;
     void delegate()[] queue;
@@ -1306,12 +1690,13 @@ final class Win32HostWindow : IWin32Handler
         {
             WNDCLASSEXW wc;
             wc.cbSize = WNDCLASSEXW.sizeof;
-            wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+            wc.style = CS_DBLCLKS;
             wc.lpfnWndProc = &wndProc;
             wc.hInstance = hInst;
             wc.hCursor = LoadCursorW(null, IDC_ARROW);
             wc.hIcon = appIcon;
             wc.hIconSm = appIcon;
+            wc.hbrBackground = cast(HBRUSH) GetStockObject(BLACK_BRUSH_);
             wc.lpszClassName = "DesktopToolingNotoriousWnd"w.ptr;
             RegisterClassExW(&wc);
             gMainClassRegistered = true;
@@ -1345,10 +1730,26 @@ final class Win32HostWindow : IWin32Handler
         backend.overlayScale = effectiveScale();
         backend.overlays = null;
         app.dew.backend = backend;
+        if (app !is null)
+            syncWindowBackground(app.theme.current.colors.windowBackground);
         syncSize();
         installTrayIcon();
         SetTimer(hwnd, TIMER_TICK, 500, null);
         return true;
+    }
+
+    void syncWindowBackground(ColorRgba col) @trusted nothrow
+    {
+        syncedBg = col;
+        if (backend !is null)
+            backend.clearColor = col;
+        if (bgBrush !is null)
+        {
+            DeleteObject(bgBrush);
+            bgBrush = null;
+        }
+        bgBrush = CreateSolidBrush(RGB(col.r, col.g, col.b));
+        applyDwmBackdropColor(hwnd, col);
     }
 
     private void installTrayIcon() @trusted nothrow
@@ -1406,11 +1807,17 @@ final class Win32HostWindow : IWin32Handler
         if (onBeforeHide !is null)
             onBeforeHide();
         removeTrayIcon();
+        foreach (m, anc; gScreenAnchors.dup)
+        {
+            if (anc !is null && anc.hwnd !is null)
+                DestroyWindow(anc.hwnd);
+            gScreenAnchors.remove(m);
+        }
         foreach (sid, sw; gStickyWindows.dup)
         {
             if (sw !is null && sw.hwnd !is null)
             {
-                saveStickyDoc(sw.session);
+                saveStickyDocIfDirty(sw.session);
                 DestroyWindow(sw.hwnd);
             }
         }
@@ -1606,11 +2013,12 @@ final class Win32HostWindow : IWin32Handler
         layoutForInput();
         import core.time : MonoTime;
         const t0 = MonoTime.currTime;
-        backend.clearColor = app.theme.current.colors.windowBackground;
+        syncWindowBackground(app.theme.current.colors.windowBackground);
         backend.overlayColor = app.theme.current.colors.tertiaryLabel;
         backend.overlayScale = effectiveScale();
         backend.target = dc;
         app.frame(0);
+        hasPaintedOnce = true;
         backend.target = null;
         backend.isScrollingHint = false;
         gResampleProfiler.recordFrameMs(cast(float)(MonoTime.currTime - t0).total!"usecs" / 1000.0f);
@@ -1623,23 +2031,12 @@ final class Win32HostWindow : IWin32Handler
         lastX = ev.x;
         lastY = ev.y;
         const prevHover = app.hoveredNode;
-        if (ev.phase == PointerPhase.Down)
-            downNode = hitTestBox(app.dew.ui.store, app.dew.root, ev.x, ev.y);
         dispatchDepth++;
         scope (exit)
             dispatchDepth--;
         app.pointer(ev);
         if (ev.phase == PointerPhase.Up)
         {
-            auto hit = hitTestBox(app.dew.ui.store, app.dew.root, ev.x, ev.y);
-            if (hit.valid && hit == downNode)
-            {
-                auto kind = app.dew.ui.store[hit].kind;
-                auto click = app.dew.ui.store[hit].onClick;
-                if (kind != NodeKind.Button && kind != NodeKind.CheckBox && click !is null)
-                    click();
-            }
-            downNode = NodeId.init;
             app.requestRebuild();
             invalidate();
             syncAnimTimer();
@@ -1649,28 +2046,6 @@ final class Win32HostWindow : IWin32Handler
             invalidate();
             syncAnimTimer();
         }
-    }
-
-    private static NodeId hitTestBox(ref NodeStore store, NodeId id, float px, float py) @safe @nogc nothrow
-    {
-        if (!id.valid)
-            return NodeId.init;
-        ref Node n = store[id];
-        const inside = px >= n.x && py >= n.y && px <= n.x + n.w && py <= n.y + n.h;
-        if (!inside && (n.clipContent || n.kind == NodeKind.ScrollView))
-            return NodeId.init;
-        NodeId found;
-        for (auto ch = n.firstChild; ch.valid; ch = store[ch].nextSibling)
-        {
-            auto sub = hitTestBox(store, ch, px, py);
-            if (sub.valid)
-                found = sub;
-        }
-        if (found.valid)
-            return found;
-        if (inside && (n.focusable || n.onClick !is null))
-            return id;
-        return NodeId.init;
     }
 
     private void onKey(KeyEvent ev) @trusted
@@ -1824,12 +2199,18 @@ final class Win32HostWindow : IWin32Handler
             paint();
             return 0;
         case WM_ERASEBKGND:
+            if (!hasPaintedOnce && wp != 0)
+            {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                FillRect(cast(HDC) wp, &rc, bgBrush !is null ? bgBrush : cast(HBRUSH) GetStockObject(BLACK_BRUSH_));
+            }
             return 1;
         case WM_SIZE:
             if (app !is null && wp != SIZE_MINIMIZED)
             {
                 syncSize();
-                invalidate();
+                RedrawWindow(hwnd, null, null, RDW_INVALIDATE_ | RDW_UPDATENOW_ | RDW_NOERASE_);
             }
             return 0;
         case WM_DPICHANGED_:
@@ -1985,6 +2366,11 @@ final class Win32HostWindow : IWin32Handler
             }
             return 0;
         case WM_SETTINGCHANGE:
+            if (gFontSmoothingMode == FontSmoothingMode.osDefault)
+            {
+                setGdiFontSmoothing(FontSmoothingMode.osDefault);
+                invalidate();
+            }
             if (onSystemTheme !is null)
                 onSystemTheme(systemPrefersDark());
             break;
@@ -2005,6 +2391,11 @@ final class Win32HostWindow : IWin32Handler
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_TICK);
+            if (bgBrush !is null)
+            {
+                DeleteObject(bgBrush);
+                bgBrush = null;
+            }
             gWindowMap.remove(hwnd);
             if (quitting)
             {
@@ -2020,8 +2411,8 @@ final class Win32HostWindow : IWin32Handler
 }
 
 /// Independent frameless Sticky Note popup window:
-/// WS_EX_TOOLWINDOW (no taskbar clutter) + WS_POPUP | WS_THICKFRAME (edgeless),
-/// zero X/min/max buttons, live-synced with `NoteStore`.
+/// Composite per-screen taskbar proxy (default) OR individual taskbar window (`WS_EX_APPWINDOW`),
+/// `WS_POPUP | WS_THICKFRAME` (edgeless), zero X/min/max buttons, live-synced with `NoteStore` only on edits.
 final class StickyHostWindow : IWin32Handler
 {
     HWND hwnd;
@@ -2034,6 +2425,10 @@ final class StickyHostWindow : IWin32Handler
     int dispatchDepth;
     ulong lastFrameTick;
     bool animTimerActive;
+    bool hasPaintedOnce;
+    HBRUSH bgBrush;
+    ColorRgba syncedBg = ColorRgba.rgb(0, 0, 0);
+    string lastWindowTitle;
     wchar pendingHigh;
 
     this(ref NoteStore store, NoteDoc doc,
@@ -2066,12 +2461,13 @@ final class StickyHostWindow : IWin32Handler
         {
             WNDCLASSEXW wc;
             wc.cbSize = WNDCLASSEXW.sizeof;
-            wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+            wc.style = CS_DBLCLKS;
             wc.lpfnWndProc = &wndProc;
             wc.hInstance = hInst;
             wc.hCursor = LoadCursorW(null, IDC_ARROW);
             wc.hIcon = loadNotoriousIcon(hInst);
             wc.hIconSm = wc.hIcon;
+            wc.hbrBackground = cast(HBRUSH) GetStockObject(BLACK_BRUSH_);
             wc.lpszClassName = "DesktopToolingNotoriousStickyWnd"w.ptr;
             RegisterClassExW(&wc);
             gStickyClassRegistered = true;
@@ -2084,18 +2480,31 @@ final class StickyHostWindow : IWin32Handler
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         const x = max(wa.left + 40, wa.right - w - 56 - stagger);
         const y = min(wa.bottom - h - 40, wa.top + 72 + stagger);
+        const bool individual = gStickyTaskbarMode == "individual";
+        const DWORD exStyle = individual ? WS_EX_APPWINDOW_ : WS_EX_TOOLWINDOW_;
+        const DWORD wStyle = individual
+            ? (WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU)
+            : (WS_POPUP | WS_THICKFRAME);
+        lastWindowTitle = session.doc.title.length ? session.doc.title : "Sticky Note";
         gCreatingHandler = this;
         hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            exStyle,
             "DesktopToolingNotoriousStickyWnd"w.ptr,
-            (session.doc.title.length ? session.doc.title : "Sticky Note").toUTF16z,
-            WS_POPUP | WS_THICKFRAME,
+            lastWindowTitle.toUTF16z,
+            wStyle,
             x, y, w, h, null, null, hInst, null);
         gCreatingHandler = null;
         if (hwnd is null)
             return false;
         gWindowMap[hwnd] = this;
+        auto icon = loadNotoriousIcon(hInst);
+        if (icon !is null)
+        {
+            SendMessageW(hwnd, WM_SETICON_, ICON_BIG_, cast(LPARAM) icon);
+            SendMessageW(hwnd, WM_SETICON_, ICON_SMALL_, cast(LPARAM) icon);
+        }
         enableRimlessChrome(hwnd);
+        syncWindowBackground(resolveStickyThemeColor(session.doc.background, session.isDark));
         SetWindowPos(hwnd, null, 0, 0, 0, 0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
@@ -2103,6 +2512,39 @@ final class StickyHostWindow : IWin32Handler
         app.dew.backend = backend;
         syncSize();
         return true;
+    }
+
+    void syncWindowBackground(ColorRgba col) @trusted nothrow
+    {
+        syncedBg = col;
+        if (backend !is null)
+            backend.clearColor = col;
+        if (bgBrush !is null)
+        {
+            DeleteObject(bgBrush);
+            bgBrush = null;
+        }
+        bgBrush = CreateSolidBrush(RGB(col.r, col.g, col.b));
+        applyDwmBackdropColor(hwnd, col);
+    }
+
+    void applyTaskbarStyle(bool individual) @trusted
+    {
+        if (hwnd is null)
+            return;
+        auto ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE_);
+        if (individual)
+            ex = (ex & ~cast(ptrdiff_t) WS_EX_TOOLWINDOW_) | cast(ptrdiff_t) WS_EX_APPWINDOW_;
+        else
+            ex = (ex & ~cast(ptrdiff_t) WS_EX_APPWINDOW_) | cast(ptrdiff_t) WS_EX_TOOLWINDOW_;
+        const bool wasVis = IsWindowVisible(hwnd) != 0;
+        if (wasVis)
+            ShowWindow(hwnd, SW_HIDE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE_, ex);
+        SetWindowPos(hwnd, null, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (wasVis)
+            ShowWindow(hwnd, SW_SHOW);
     }
 
     void syncSize() @trusted
@@ -2182,7 +2624,7 @@ final class StickyHostWindow : IWin32Handler
 
     void closeSticky() @trusted
     {
-        saveStickyDoc(session);
+        saveStickyDocIfDirty(session);
         if (hwnd !is null)
             DestroyWindow(hwnd);
     }
@@ -2209,7 +2651,7 @@ final class StickyHostWindow : IWin32Handler
             saveStickyDoc(session);
         else if (cmd == CMD_STICKY_OPEN_MAIN)
         {
-            saveStickyDoc(session);
+            saveStickyDocIfDirty(session);
             if (gWin32Host !is null)
                 gWin32Host.restoreMainFromTray();
             if (session.onOpenInMain !is null)
@@ -2293,22 +2735,39 @@ final class StickyHostWindow : IWin32Handler
                 layoutForInput();
                 const t = GetTickCount64();
                 lastFrameTick = t;
-                backend.clearColor = session.doc.background;
+                const sbg = resolveStickyThemeColor(session.doc.background, session.isDark);
+                syncWindowBackground(sbg);
+                auto curTitle = session.title.value.length ? session.title.value : "Sticky Note";
+                if (curTitle != lastWindowTitle)
+                {
+                    lastWindowTitle = curTitle;
+                    SetWindowTextW(hwnd, curTitle.toUTF16z);
+                }
                 backend.target = dc;
                 app.frame(0);
+                hasPaintedOnce = true;
                 backend.target = null;
                 if (app.hasActiveAnimations())
                     SetTimer(hwnd, TIMER_ANIM, 16, null);
             }
             return 0;
         case WM_ERASEBKGND:
+            if (!hasPaintedOnce && wp != 0)
+            {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                FillRect(cast(HDC) wp, &rc, bgBrush !is null ? bgBrush : cast(HBRUSH) GetStockObject(BLACK_BRUSH_));
+            }
             return 1;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED)
             {
                 syncSize();
-                invalidate();
+                RedrawWindow(hwnd, null, null, RDW_INVALIDATE_ | RDW_UPDATENOW_ | RDW_NOERASE_);
             }
+            return 0;
+        case WM_EXITSIZEMOVE_:
+            syncStickyScreenAnchors();
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT_)
@@ -2353,7 +2812,7 @@ final class StickyHostWindow : IWin32Handler
                 scope (exit)
                     dispatchDepth--;
                 app.pointer(mouseDown(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
-                saveStickyDoc(session);
+                saveStickyDocIfDirty(session);
                 invalidate();
             }
             return 0;
@@ -2367,7 +2826,7 @@ final class StickyHostWindow : IWin32Handler
                 scope (exit)
                     dispatchDepth--;
                 app.pointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
-                saveStickyDoc(session);
+                saveStickyDocIfDirty(session);
                 invalidate();
             }
             return 0;
@@ -2415,7 +2874,7 @@ final class StickyHostWindow : IWin32Handler
                     ev.ctrl = ctrl;
                     ev.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     app.key(ev);
-                    saveStickyDoc(session);
+                    saveStickyDocIfDirty(session);
                     invalidate();
                     return 0;
                 }
@@ -2441,7 +2900,7 @@ final class StickyHostWindow : IWin32Handler
                     return 0;
                 import std.conv : to;
                 app.textInput(textInput(to!string(c)));
-                saveStickyDoc(session);
+                saveStickyDocIfDirty(session);
                 invalidate();
             }
             return 0;
@@ -2458,10 +2917,16 @@ final class StickyHostWindow : IWin32Handler
             closeSticky();
             return 0;
         case WM_DESTROY:
-            saveStickyDoc(session);
+            saveStickyDocIfDirty(session);
+            if (bgBrush !is null)
+            {
+                DeleteObject(bgBrush);
+                bgBrush = null;
+            }
             gWindowMap.remove(hwnd);
             gStickyWindows.remove(session.doc.id);
             hwnd = null;
+            syncStickyScreenAnchors();
             return 0;
         default:
             break;
