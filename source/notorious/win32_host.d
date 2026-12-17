@@ -33,7 +33,9 @@ private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT WM_APP_TRAY = WM_APP + 2;
 private enum UINT_PTR TIMER_ANIM = 1;
 private enum UINT_PTR TIMER_TICK = 2;
+private enum int ANTIALIASED_QUALITY_ = 4;
 private enum int CLEARTYPE_NATURAL_QUALITY_ = 6;
+private enum DWORD FR_PRIVATE_ = 0x10;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
 
@@ -133,6 +135,7 @@ extern (Windows) nothrow @nogc
     BOOL DestroyMenu(HMENU);
     BOOL AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR);
     int TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const(RECT)*);
+    int AddFontResourceExW(LPCWSTR, DWORD, PVOID);
 }
 
 private __gshared bool gDwmLoaded;
@@ -199,17 +202,89 @@ private struct NamedFontEntry
     HFONT font;
 }
 
-private __gshared NamedFontEntry[64] gNamedFontCache;
+private __gshared NamedFontEntry[128] gNamedFontCache;
 private __gshared size_t gNamedFontCount;
+private __gshared size_t gNamedFontNextEvict;
 private __gshared HFONT[2][257] gDefaultFontCache;
 private __gshared HDC gMeasureDc;
 private __gshared float gMeasureScale = 1.0f;
 private __gshared const(char)[] gDefaultUiFont;
+private __gshared bool gBundledFontsLoaded;
+
+void loadBundledFonts() @trusted nothrow
+{
+    if (gBundledFontsLoaded)
+        return;
+    gBundledFontsLoaded = true;
+    try
+    {
+        import std.file : getcwd;
+        const exeDir = dirName(thisExePath());
+        const cwd = getcwd();
+        foreach (base; [
+            buildPath(exeDir, "assets", "fonts"),
+            buildPath(exeDir, "fonts"),
+            exeDir,
+            buildPath(cwd, "assets", "fonts"),
+        ])
+        {
+            foreach (fname; ["GoogleSans.ttf", "GoogleSans-Italic.ttf"])
+            {
+                const p = buildPath(base, fname);
+                if (exists(p))
+                    AddFontResourceExW(p.toUTF16z, FR_PRIVATE_, null);
+            }
+        }
+    }
+    catch (Exception)
+    {
+    }
+}
+
+private bool fontExistsOnSystem(HDC dc, wstring faceW) @trusted @nogc nothrow
+{
+    auto f = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_SWISS,
+        faceW.ptr);
+    if (f is null)
+        return false;
+    auto old = SelectObject(dc, f);
+    wchar[64] faceBuf = 0;
+    GetTextFaceW(dc, cast(int) faceBuf.length, faceBuf.ptr);
+    SelectObject(dc, old);
+    DeleteObject(f);
+    bool match = true;
+    foreach (i, wc; faceW)
+    {
+        if (faceBuf[i] != wc)
+        {
+            match = false;
+            break;
+        }
+    }
+    return match && faceBuf[faceW.length] == 0;
+}
 
 private const(char)[] resolveDefaultUiFont() @trusted @nogc nothrow
 {
     if (gDefaultUiFont.length)
         return gDefaultUiFont;
+    auto dc = GetDC(null);
+    if (dc !is null)
+    {
+        scope (exit)
+            ReleaseDC(null, dc);
+        if (fontExistsOnSystem(dc, "Google Sans"w))
+        {
+            gDefaultUiFont = "Google Sans";
+            return gDefaultUiFont;
+        }
+        if (fontExistsOnSystem(dc, "Segoe UI Variable Text"w))
+        {
+            gDefaultUiFont = "Segoe UI Variable Text";
+            return gDefaultUiFont;
+        }
+    }
     gDefaultUiFont = "Segoe UI";
     return gDefaultUiFont;
 }
@@ -230,7 +305,7 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
         const wn = utf8ToUtf16(defName, wbuf[0 .. $ - 1]);
         wbuf[wn] = 0;
         auto f = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY_, DEFAULT_PITCH | FF_SWISS,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_SWISS,
             wbuf.ptr);
         gDefaultFontCache[px][bold ? 1 : 0] = f;
         return f;
@@ -248,7 +323,7 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
     const wn = utf8ToUtf16(fam, wbuf[0 .. $ - 1]);
     wbuf[wn] = 0;
     auto f = CreateFontW(-px, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY_, DEFAULT_PITCH | FF_DONTCARE,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY_, DEFAULT_PITCH | FF_DONTCARE,
         wbuf.ptr);
     if (gNamedFontCount < gNamedFontCache.length)
     {
@@ -258,6 +333,18 @@ private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @
         e.px = px;
         e.bold = bold;
         e.font = f;
+    }
+    else
+    {
+        ref e = gNamedFontCache[gNamedFontNextEvict];
+        if (e.font !is null)
+            DeleteObject(e.font);
+        e.famLen = cast(ubyte) fam.length;
+        e.fam[0 .. fam.length] = fam[];
+        e.px = px;
+        e.bold = bold;
+        e.font = f;
+        gNamedFontNextEvict = (gNamedFontNextEvict + 1) % gNamedFontCache.length;
     }
     return f;
 }
@@ -394,7 +481,12 @@ void installGdiTextMeasure() @trusted
     setTextMeasureWithFont(&gdiTextMeasureWithFont);
 }
 
-final class GdiBackend : RenderBackend
+void setGdiMeasureScale(float s) @trusted nothrow
+{
+    gMeasureScale = s > 0 ? s : 1.0f;
+}
+
+final class GdiBackend : RenderBackend, ScreenshotBackend
 {
     HDC target;
     ColorRgba clearColor = ColorRgba.rgb(250, 250, 252);
@@ -413,15 +505,17 @@ final class GdiBackend : RenderBackend
         int x0, y0, x1, y1;
     }
 
-    private Clip[32] clips;
+    private Clip[64] clips;
     private int clipDepth;
     private int savedDcs;
     private bool gdiPending;
     private float rrX = float.nan, rrY, rrW, rrH, rrR;
-    private POINT[256] pathPts;
-    private float[256] pathFltX;
-    private float[256] pathFltY;
+    private POINT[2048] pathPts;
+    private float[2048] pathFltX;
+    private float[2048] pathFltY;
     private size_t pathLen;
+    private float pathCurX = 0, pathCurY = 0;
+    private bool isScrollingHint;
 
     this() @trusted
     {
@@ -478,6 +572,30 @@ final class GdiBackend : RenderBackend
         }
     }
 
+    override bool captureRgba(out ubyte[] rgba, out uint w, out uint h) @safe
+    {
+        return captureRgbaTrusted(rgba, w, h);
+    }
+
+    private bool captureRgbaTrusted(out ubyte[] rgba, out uint w, out uint h) @trusted
+    {
+        if (bits is null || width == 0 || height == 0)
+            return false;
+        w = width;
+        h = height;
+        const total = cast(size_t) width * height;
+        rgba.length = total * 4;
+        foreach (i; 0 .. total)
+        {
+            const px = bits[i];
+            rgba[i * 4 + 0] = cast(ubyte)((px >> 16) & 0xFF);
+            rgba[i * 4 + 1] = cast(ubyte)((px >> 8) & 0xFF);
+            rgba[i * 4 + 2] = cast(ubyte)(px & 0xFF);
+            rgba[i * 4 + 3] = 255;
+        }
+        return true;
+    }
+
     override void present(ref DisplayList list, uint w, uint h) @trusted
     {
         resize(w, h);
@@ -507,8 +625,8 @@ final class GdiBackend : RenderBackend
             case DrawOp.StrokeRect:
                 {
                     flushGdi();
-                    float r = 0;
-                    if (rrX == rrX && near(rrX, cmd.x) && near(rrY, cmd.y) && near(rrW, cmd.w) && near(rrH, cmd.h))
+                    float r = cmd.cornerRadius;
+                    if (r <= 0 && rrX == rrX && near(rrX, cmd.x) && near(rrY, cmd.y) && near(rrW, cmd.w) && near(rrH, cmd.h))
                         r = rrR;
                     coverRect(cmd.x, cmd.y, cmd.w, cmd.h, r, cmd.param > 0 ? cmd.param : 1, cmd.color);
                 }
@@ -519,7 +637,7 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.StrokeCircle:
                 flushGdi();
-                drawLineAA(cmd.x - cmd.w, cmd.y, cmd.x + cmd.w, cmd.y, 1, cmd.color);
+                drawCircleStrokeAA(cmd.x, cmd.y, cmd.w, cmd.param > 0 ? cmd.param : 1.5f, cmd.color);
                 break;
             case DrawOp.Line:
                 flushGdi();
@@ -537,6 +655,8 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.PathBegin:
                 pathLen = 0;
+                pathCurX = 0;
+                pathCurY = 0;
                 break;
             case DrawOp.PathMoveTo:
             case DrawOp.PathLineTo:
@@ -546,6 +666,50 @@ final class GdiBackend : RenderBackend
                     pathFltY[pathLen] = cmd.y;
                     pathPts[pathLen++] = POINT(cast(int)(cmd.x + 0.5f), cast(int)(cmd.y + 0.5f));
                 }
+                pathCurX = cmd.x;
+                pathCurY = cmd.y;
+                break;
+            case DrawOp.PathQuadTo:
+                {
+                    const x0 = pathCurX, y0 = pathCurY;
+                    enum segs = 24;
+                    foreach (s; 1 .. segs + 1)
+                    {
+                        const t = cast(float) s / segs;
+                        const it = 1.0f - t;
+                        const px = it * it * x0 + 2 * it * t * cmd.c1x + t * t * cmd.x;
+                        const py = it * it * y0 + 2 * it * t * cmd.c1y + t * t * cmd.y;
+                        if (pathLen < pathPts.length)
+                        {
+                            pathFltX[pathLen] = px;
+                            pathFltY[pathLen] = py;
+                            pathPts[pathLen++] = POINT(cast(int)(px + 0.5f), cast(int)(py + 0.5f));
+                        }
+                    }
+                    pathCurX = cmd.x;
+                    pathCurY = cmd.y;
+                }
+                break;
+            case DrawOp.PathCubicTo:
+                {
+                    const x0 = pathCurX, y0 = pathCurY;
+                    enum segs = 28;
+                    foreach (s; 1 .. segs + 1)
+                    {
+                        const t = cast(float) s / segs;
+                        const it = 1.0f - t;
+                        const px = it * it * it * x0 + 3 * it * it * t * cmd.c1x + 3 * it * t * t * cmd.c2x + t * t * t * cmd.x;
+                        const py = it * it * it * y0 + 3 * it * it * t * cmd.c1y + 3 * it * t * t * cmd.c2y + t * t * t * cmd.y;
+                        if (pathLen < pathPts.length)
+                        {
+                            pathFltX[pathLen] = px;
+                            pathFltY[pathLen] = py;
+                            pathPts[pathLen++] = POINT(cast(int)(px + 0.5f), cast(int)(py + 0.5f));
+                        }
+                    }
+                    pathCurX = cmd.x;
+                    pathCurY = cmd.y;
+                }
                 break;
             case DrawOp.PathClose:
                 if (pathLen > 1 && pathLen < pathPts.length)
@@ -553,16 +717,21 @@ final class GdiBackend : RenderBackend
                     pathFltX[pathLen] = pathFltX[0];
                     pathFltY[pathLen] = pathFltY[0];
                     pathPts[pathLen++] = pathPts[0];
+                    pathCurX = pathFltX[0];
+                    pathCurY = pathFltY[0];
                 }
                 break;
             case DrawOp.PathFill:
-                drawPath(cmd);
+                flushGdi();
+                fillPolygonAA(cmd.color);
                 break;
             case DrawOp.PathStroke:
                 flushGdi();
                 drawPathStrokeAA(cmd.param > 0 ? cmd.param : 1.5f, cmd.color);
                 break;
             case DrawOp.ImageBlit:
+                flushGdi();
+                blit(cmd);
                 break;
             }
         }
@@ -668,10 +837,55 @@ final class GdiBackend : RenderBackend
             }
         }
         const ir = max(0f, r - ring);
+        const int skipX0 = max(x0, cast(int)(x + max(r, ring) + 1.5f));
+        const int skipX1 = min(x1, cast(int)(x + w - max(r, ring) - 1.5f));
+        const int skipY0 = max(y0, cast(int)(y + max(r, ring) + 1.5f));
+        const int skipY1 = min(y1, cast(int)(y + h - max(r, ring) - 1.5f));
+        const bool canSkipInterior = skipX0 < skipX1 && skipY0 < skipY1;
+        const bool opaque = c.a == 255;
+        const uint packed = pack(c);
+
         foreach (py; y0 .. y1)
         {
             const fy = py + 0.5f;
             const size_t row = cast(size_t) py * width;
+            if (ring <= 0 && opaque && canSkipInterior && py >= skipY0 && py < skipY1)
+            {
+                foreach (px; x0 .. skipX0)
+                {
+                    const cov = rrCoverage(px + 0.5f, fy, x, y, w, h, r);
+                    if (cov > 0.002f)
+                        blend(row + px, c, cov > 1 ? 1 : cov);
+                }
+                bits[row + skipX0 .. row + skipX1] = packed;
+                foreach (px; skipX1 .. x1)
+                {
+                    const cov = rrCoverage(px + 0.5f, fy, x, y, w, h, r);
+                    if (cov > 0.002f)
+                        blend(row + px, c, cov > 1 ? 1 : cov);
+                }
+                continue;
+            }
+            if (ring > 0 && canSkipInterior && py >= skipY0 && py < skipY1)
+            {
+                foreach (px; x0 .. skipX0)
+                {
+                    const fx = px + 0.5f;
+                    float cov = rrCoverage(fx, fy, x, y, w, h, r)
+                        - rrCoverage(fx, fy, x + ring, y + ring, w - ring * 2, h - ring * 2, ir);
+                    if (cov > 0.002f)
+                        blend(row + px, c, cov > 1 ? 1 : cov);
+                }
+                foreach (px; skipX1 .. x1)
+                {
+                    const fx = px + 0.5f;
+                    float cov = rrCoverage(fx, fy, x, y, w, h, r)
+                        - rrCoverage(fx, fy, x + ring, y + ring, w - ring * 2, h - ring * 2, ir);
+                    if (cov > 0.002f)
+                        blend(row + px, c, cov > 1 ? 1 : cov);
+                }
+                continue;
+            }
             foreach (px; x0 .. x1)
             {
                 const fx = px + 0.5f;
@@ -763,6 +977,133 @@ final class GdiBackend : RenderBackend
         SetTextColor(memDc, RGB(cmd.color.r, cmd.color.g, cmd.color.b));
         TextOutW(memDc, cast(int)(cmd.x + 0.5f), cast(int)(cmd.y + 0.5f), buf.ptr, cast(int) n);
         gdiPending = true;
+    }
+
+    private void drawCircleStrokeAA(float cx, float cy, float r, float strokeW, ColorRgba c) @trusted @nogc nothrow
+    {
+        if (c.a == 0 || r <= 0)
+            return;
+        const halfW = max(0.5f, strokeW * 0.5f);
+        const pad = r + halfW + 1.5f;
+        const cl = clips[clipDepth - 1];
+        const bx0 = max(cl.x0, cast(int)(cx - pad));
+        const by0 = max(cl.y0, cast(int)(cy - pad));
+        const bx1 = min(cl.x1, cast(int)(cx + pad + 1f));
+        const by1 = min(cl.y1, cast(int)(cy + pad + 1f));
+        if (bx0 >= bx1 || by0 >= by1)
+            return;
+        foreach (py; by0 .. by1)
+        {
+            const fy = py + 0.5f;
+            const size_t row = cast(size_t) py * width;
+            foreach (px; bx0 .. bx1)
+            {
+                const fx = px + 0.5f;
+                const dx = fx - cx;
+                const dy = fy - cy;
+                const d = sqrt(dx * dx + dy * dy);
+                const ringDist = d > r ? d - r : r - d;
+                const cov = clamp01(halfW - ringDist + 0.5f);
+                if (cov > 0.002f)
+                    blend(row + px, c, cov);
+            }
+        }
+    }
+
+    private void fillPolygonAA(ColorRgba c) @trusted @nogc nothrow
+    {
+        if (pathLen < 3 || c.a == 0)
+            return;
+        float minX = pathFltX[0], maxX = pathFltX[0];
+        float minY = pathFltY[0], maxY = pathFltY[0];
+        foreach (i; 1 .. pathLen)
+        {
+            if (pathFltX[i] < minX) minX = pathFltX[i];
+            if (pathFltX[i] > maxX) maxX = pathFltX[i];
+            if (pathFltY[i] < minY) minY = pathFltY[i];
+            if (pathFltY[i] > maxY) maxY = pathFltY[i];
+        }
+        const cl = clips[clipDepth - 1];
+        const bx0 = max(cl.x0, cast(int)(minX - 1));
+        const by0 = max(cl.y0, cast(int)(minY - 1));
+        const bx1 = min(cl.x1, cast(int)(maxX + 2));
+        const by1 = min(cl.y1, cast(int)(maxY + 2));
+        if (bx0 >= bx1 || by0 >= by1)
+            return;
+        enum float[4] sub = [0.125f, 0.375f, 0.625f, 0.875f];
+        foreach (py; by0 .. by1)
+        {
+            const size_t row = cast(size_t) py * width;
+            foreach (px; bx0 .. bx1)
+            {
+                int hits = 0;
+                foreach (sy; sub)
+                {
+                    const fy = py + sy;
+                    foreach (sx; sub)
+                    {
+                        const fx = px + sx;
+                        bool inside = false;
+                        size_t j = pathLen - 1;
+                        foreach (i; 0 .. pathLen)
+                        {
+                            const yi = pathFltY[i], yj = pathFltY[j];
+                            if ((yi > fy) != (yj > fy))
+                            {
+                                const xInt = pathFltX[j] + (fy - yj) * (pathFltX[i] - pathFltX[j]) / (yi - yj);
+                                if (fx < xInt)
+                                    inside = !inside;
+                            }
+                            j = i;
+                        }
+                        if (inside) hits++;
+                    }
+                }
+                if (hits > 0)
+                    blend(row + px, c, hits / 16.0f);
+            }
+        }
+    }
+
+    private void blit(ref DrawCmd cmd) @trusted nothrow
+    {
+        const src = cmd.pixels;
+        if (!src.length || !cmd.srcW || !cmd.srcH || src.length < cast(size_t) cmd.srcW * cmd.srcH * 4)
+            return;
+        const dstW = cast(uint) max(1.0f, cmd.w + 0.5f);
+        const dstH = cast(uint) max(1.0f, cmd.h + 0.5f);
+        ubyte[] resampled;
+        try
+        {
+            ResampleContext ctx;
+            ctx.recentFrameMs = gResampleProfiler.ewmaFrameMs;
+            ctx.isScrollingOrAnimating = isScrollingHint;
+            resampleAuto(src, cmd.srcW, cmd.srcH, resampled, dstW, dstH, ctx);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        if (resampled.length < cast(size_t) dstW * dstH * 4)
+            return;
+        const aMul = cmd.alpha < 0 ? 0.0f : (cmd.alpha > 1.0f ? 1.0f : cmd.alpha);
+        const cl = clips[clipDepth - 1];
+        const x0 = max(cl.x0, cast(int) cmd.x), y0 = max(cl.y0, cast(int) cmd.y);
+        const x1 = min(cl.x1, cast(int) cmd.x + cast(int) dstW), y1 = min(cl.y1, cast(int) cmd.y + cast(int) dstH);
+        const ox = cast(int) cmd.x, oy = cast(int) cmd.y;
+        foreach (py; y0 .. y1)
+        {
+            const sy = cast(uint)(py - oy);
+            if (sy >= dstH) continue;
+            foreach (px; x0 .. x1)
+            {
+                const sx = cast(uint)(px - ox);
+                if (sx >= dstW) continue;
+                const si = (cast(size_t) sy * dstW + sx) * 4;
+                blend(cast(size_t) py * width + px,
+                    ColorRgba(resampled[si], resampled[si + 1], resampled[si + 2], resampled[si + 3]), aMul);
+            }
+        }
     }
 
     private void drawPath(ref DrawCmd cmd) @trusted @nogc nothrow
@@ -857,6 +1198,7 @@ final class Win32HostWindow : IWin32Handler
     NodeId downNode;
     int dispatchDepth;
     ulong lastFrameTick;
+    bool animTimerActive;
     wchar pendingHigh;
     Mutex qLock;
     void delegate()[] queue;
@@ -890,6 +1232,7 @@ final class Win32HostWindow : IWin32Handler
             else
                 SetProcessDPIAware();
         }
+        loadBundledFonts();
         installGdiTextMeasure();
         auto hInst = GetModuleHandleW(null);
         appIcon = loadNotoriousIcon(hInst);
@@ -934,7 +1277,7 @@ final class Win32HostWindow : IWin32Handler
         scale = dpiFor(hwnd) / 96.0f;
         gMeasureScale = effectiveScale();
         backend.overlayScale = effectiveScale();
-        backend.overlays = () @trusted { return scrollThumbs(app.dew.ui.store); };
+        backend.overlays = null;
         app.dew.backend = backend;
         syncSize();
         installTrayIcon();
@@ -1103,7 +1446,56 @@ final class Win32HostWindow : IWin32Handler
     void show() @trusted
     {
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetFocus(hwnd);
         UpdateWindow(hwnd);
+    }
+
+    void startAnimTimer() @trusted nothrow
+    {
+        if (hwnd !is null && !animTimerActive)
+        {
+            lastFrameTick = GetTickCount64();
+            SetTimer(hwnd, TIMER_ANIM, 16, null);
+            animTimerActive = true;
+        }
+    }
+
+    private void syncAnimTimer() @trusted nothrow
+    {
+        if (hwnd is null)
+            return;
+        const need = app.hasActiveAnimations();
+        if (need && !animTimerActive)
+        {
+            lastFrameTick = GetTickCount64();
+            SetTimer(hwnd, TIMER_ANIM, 16, null);
+            animTimerActive = true;
+        }
+        else if (!need && animTimerActive)
+        {
+            KillTimer(hwnd, TIMER_ANIM);
+            animTimerActive = false;
+        }
+    }
+
+    private bool setCursorForHover() @trusted
+    {
+        LPCWSTR cur = IDC_ARROW;
+        if (lastX >= 0 && lastY >= 0)
+        {
+            final switch (app.hoveredCursor(lastX, lastY))
+            {
+            case CursorShape.Default: cur = IDC_ARROW; break;
+            case CursorShape.IBeam: cur = IDC_IBEAM; break;
+            case CursorShape.Pointer:
+            case CursorShape.Grab:
+            case CursorShape.Grabbing: cur = IDC_HAND; break;
+            case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
+            case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+            }
+        }
+        SetCursor(LoadCursorW(null, cur));
+        return true;
     }
 
     int run() @trusted
@@ -1146,15 +1538,17 @@ final class Win32HostWindow : IWin32Handler
             return;
         }
         layoutForInput();
-        const t = GetTickCount64();
-        const dt = lastFrameTick ? cast(float)(t - lastFrameTick) : 16f;
-        lastFrameTick = t;
+        import core.time : MonoTime;
+        const t0 = MonoTime.currTime;
         backend.clearColor = app.theme.current.colors.windowBackground;
         backend.overlayColor = app.theme.current.colors.tertiaryLabel;
         backend.overlayScale = effectiveScale();
         backend.target = dc;
-        app.frame(app.theme.animating ? (dt > 64 ? 64 : dt) : 0);
+        app.frame(0);
         backend.target = null;
+        backend.isScrollingHint = false;
+        gResampleProfiler.recordFrameMs(cast(float)(MonoTime.currTime - t0).total!"usecs" / 1000.0f);
+        syncAnimTimer();
     }
 
     private void onPointer(PointerEvent ev) @trusted
@@ -1182,9 +1576,13 @@ final class Win32HostWindow : IWin32Handler
             downNode = NodeId.init;
             app.requestRebuild();
             invalidate();
+            syncAnimTimer();
         }
         else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover)
+        {
             invalidate();
+            syncAnimTimer();
+        }
     }
 
     private static NodeId hitTestBox(ref NodeStore store, NodeId id, float px, float py) @safe @nogc nothrow
@@ -1224,6 +1622,20 @@ final class Win32HostWindow : IWin32Handler
         app.key(ev);
         app.requestRebuild();
         invalidate();
+        syncAnimTimer();
+    }
+
+    private void onTextInput(TextInputEvent ev) @trusted
+    {
+        layoutForInput();
+        dispatchDepth++;
+        scope (exit)
+            dispatchDepth--;
+        if (app.textInput(ev))
+        {
+            app.requestRebuild();
+            invalidate();
+        }
     }
 
     private void pasteClipboard() @trusted
@@ -1274,21 +1686,15 @@ final class Win32HostWindow : IWin32Handler
         case VK_DELETE: return "Delete";
         case VK_TAB: return "Tab";
         case VK_ESCAPE: return "Escape";
-        case VK_LEFT: return "Left";
-        case VK_RIGHT: return "Right";
-        case VK_UP: return "Up";
-        case VK_DOWN: return "Down";
+        case VK_LEFT: return "ArrowLeft";
+        case VK_RIGHT: return "ArrowRight";
+        case VK_UP: return "ArrowUp";
+        case VK_DOWN: return "ArrowDown";
         case VK_HOME: return "Home";
         case VK_END: return "End";
+        case VK_PRIOR: return "PageUp";
+        case VK_NEXT: return "PageDown";
         default:
-            if (wp >= 'A' && wp <= 'Z')
-            {
-                static immutable string[26] letters = [
-                    "A","B","C","D","E","F","G","H","I","J","K","L","M",
-                    "N","O","P","Q","R","S","T","U","V","W","X","Y","Z"
-                ];
-                return letters[wp - 'A'];
-            }
             return null;
         }
     }
@@ -1378,42 +1784,70 @@ final class Win32HostWindow : IWin32Handler
         case WM_MOUSEWHEEL:
             {
                 const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
                 const delta = cast(short) HIWORD(wp);
-                if (ctrl)
-                {
-                    app.dew.setUserZoom(app.dew.userZoom + (delta > 0 ? 0.1f : -0.1f));
-                    syncSize();
-                    invalidate();
-                    return 0;
-                }
                 POINT pt = POINT(cast(short) LOWORD(lp), cast(short) HIWORD(lp));
                 ScreenToClient(hwnd, &pt);
                 const eff = effectiveScale();
                 layoutForInput();
-                if (wheelScroll(app.dew.ui.store, pt.x / eff, pt.y / eff, -delta / 120.0f * 48f))
+                auto we = wheelEvent(pt.x / eff, pt.y / eff, 0, delta / 120.0f, ctrl, shift, alt);
+                if (app.wheel(we))
                 {
-                    app.requestRebuild();
+                    backend.isScrollingHint = true;
                     invalidate();
+                    syncAnimTimer();
                 }
             }
             return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT_)
+                return setCursorForHover() ? 1 : 0;
+            break;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             {
                 const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 const shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 const alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-                if (ctrl && !alt && wp == 'V')
+                if (ctrl && !alt)
                 {
-                    pasteClipboard();
-                    return 0;
+                    if (wp == VK_OEM_PLUS_ || wp == VK_ADD)
+                    {
+                        app.dew.setUserZoom(app.dew.userZoom + 0.1f);
+                        syncSize();
+                        invalidate();
+                        return 0;
+                    }
+                    if (wp == VK_OEM_MINUS_ || wp == VK_SUBTRACT)
+                    {
+                        app.dew.setUserZoom(app.dew.userZoom - 0.1f);
+                        syncSize();
+                        invalidate();
+                        return 0;
+                    }
+                    if (wp == '0' || wp == VK_NUMPAD0)
+                    {
+                        app.dew.setUserZoom(1.0f);
+                        syncSize();
+                        invalidate();
+                        return 0;
+                    }
                 }
                 auto name = keyName(wp);
+                if (name is null && (ctrl || alt) && wp >= 'A' && wp <= 'Z')
+                {
+                    static immutable string[26] letters = [
+                        "A","B","C","D","E","F","G","H","I","J","K","L","M",
+                        "N","O","P","Q","R","S","T","U","V","W","X","Y","Z"
+                    ];
+                    name = letters[wp - 'A'];
+                }
                 if (name !is null)
                 {
                     KeyEvent ev;
                     ev.key = name;
-                    ev.phase = KeyPhase.Down;
+                    ev.phase = (lp & (1 << 30)) ? KeyPhase.Repeat : KeyPhase.Down;
                     ev.shift = shift;
                     ev.ctrl = ctrl;
                     ev.alt = alt;
@@ -1441,10 +1875,29 @@ final class Win32HostWindow : IWin32Handler
                 if (c < 32 || c == 127)
                     return 0;
                 import std.conv : to;
-                KeyEvent ev;
-                ev.key = to!string(c);
-                ev.phase = KeyPhase.Down;
-                onKey(ev);
+                onTextInput(textInput(to!string(c)));
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == TIMER_ANIM)
+            {
+                if (app.tickAnimations() || app.hasActiveAnimations())
+                    invalidate();
+                else
+                {
+                    if (app.needsRebuild)
+                        invalidate();
+                    KillTimer(hwnd, TIMER_ANIM);
+                    animTimerActive = false;
+                }
+            }
+            else if (wp == TIMER_TICK && onTick !is null)
+            {
+                try
+                    onTick();
+                catch (Exception)
+                {
+                }
             }
             return 0;
         case WM_SETTINGCHANGE:
@@ -1496,6 +1949,7 @@ final class StickyHostWindow : IWin32Handler
     bool buttonHeld;
     int dispatchDepth;
     ulong lastFrameTick;
+    bool animTimerActive;
     wchar pendingHigh;
 
     this(ref NoteStore store, NoteDoc doc,
@@ -1506,11 +1960,13 @@ final class StickyHostWindow : IWin32Handler
         session.onSaved = onSavedCb;
         session.onOpenInMain = onOpenInMainCb;
         session.onRequestClose = () @trusted { closeSticky(); };
-        app.theme.reset(ThemeMode.light);
+        const dark = systemPrefersDark();
+        session.isDark = dark;
         bindStickyStates(app, session);
         auto sp = &session;
         auto ap = &app;
         app.init((ref UiBuilder ui) @trusted { return buildStickyRoot(*sp, *ap); }, null);
+        app.theme.reset(dark ? ThemeMode.dark : ThemeMode.light);
     }
 
     float effectiveScale() const @safe @nogc pure nothrow
@@ -1588,7 +2044,56 @@ final class StickyHostWindow : IWin32Handler
     void show() @trusted
     {
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetFocus(hwnd);
         UpdateWindow(hwnd);
+    }
+
+    void startAnimTimer() @trusted nothrow
+    {
+        if (hwnd !is null && !animTimerActive)
+        {
+            lastFrameTick = GetTickCount64();
+            SetTimer(hwnd, TIMER_ANIM, 16, null);
+            animTimerActive = true;
+        }
+    }
+
+    private void syncAnimTimer() @trusted nothrow
+    {
+        if (hwnd is null)
+            return;
+        const need = app.hasActiveAnimations();
+        if (need && !animTimerActive)
+        {
+            lastFrameTick = GetTickCount64();
+            SetTimer(hwnd, TIMER_ANIM, 16, null);
+            animTimerActive = true;
+        }
+        else if (!need && animTimerActive)
+        {
+            KillTimer(hwnd, TIMER_ANIM);
+            animTimerActive = false;
+        }
+    }
+
+    private bool setCursorForHover() @trusted
+    {
+        LPCWSTR cur = IDC_ARROW;
+        if (lastX >= 0 && lastY >= 0)
+        {
+            final switch (app.hoveredCursor(lastX, lastY))
+            {
+            case CursorShape.Default: cur = IDC_ARROW; break;
+            case CursorShape.IBeam: cur = IDC_IBEAM; break;
+            case CursorShape.Pointer:
+            case CursorShape.Grab:
+            case CursorShape.Grabbing: cur = IDC_HAND; break;
+            case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
+            case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+            }
+        }
+        SetCursor(LoadCursorW(null, cur));
+        return true;
     }
 
     void closeSticky() @trusted
@@ -1708,6 +2213,8 @@ final class StickyHostWindow : IWin32Handler
                 backend.target = dc;
                 app.frame(0);
                 backend.target = null;
+                if (app.hasActiveAnimations())
+                    SetTimer(hwnd, TIMER_ANIM, 16, null);
             }
             return 0;
         case WM_ERASEBKGND:
@@ -1719,6 +2226,27 @@ final class StickyHostWindow : IWin32Handler
                 invalidate();
             }
             return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT_)
+            {
+                LPCWSTR cur = IDC_ARROW;
+                if (lastX >= 0 && lastY >= 0)
+                {
+                    final switch (app.hoveredCursor(lastX, lastY))
+                    {
+                    case CursorShape.Default: cur = IDC_ARROW; break;
+                    case CursorShape.IBeam: cur = IDC_IBEAM; break;
+                    case CursorShape.Pointer:
+                    case CursorShape.Grab:
+                    case CursorShape.Grabbing: cur = IDC_HAND; break;
+                    case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
+                    case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+                    }
+                }
+                SetCursor(LoadCursorW(null, cur));
+                return 1;
+            }
+            break;
         case WM_MOUSEMOVE:
             {
                 const eff = effectiveScale();
@@ -1759,6 +2287,20 @@ final class StickyHostWindow : IWin32Handler
                 invalidate();
             }
             return 0;
+        case WM_MOUSEWHEEL:
+            {
+                const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                const delta = cast(short) HIWORD(wp);
+                POINT pt = POINT(cast(short) LOWORD(lp), cast(short) HIWORD(lp));
+                ScreenToClient(hwnd, &pt);
+                const eff = effectiveScale();
+                layoutForInput();
+                if (app.wheel(wheelEvent(pt.x / eff, pt.y / eff, 0, delta / 120.0f, ctrl, shift, alt)))
+                    invalidate();
+            }
+            return 0;
         case WM_KEYDOWN:
             {
                 const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -1773,11 +2315,19 @@ final class StickyHostWindow : IWin32Handler
                     return 0;
                 }
                 auto name = Win32HostWindow.keyName(wp);
+                if (name is null && ctrl && wp >= 'A' && wp <= 'Z')
+                {
+                    static immutable string[26] letters = [
+                        "A","B","C","D","E","F","G","H","I","J","K","L","M",
+                        "N","O","P","Q","R","S","T","U","V","W","X","Y","Z"
+                    ];
+                    name = letters[wp - 'A'];
+                }
                 if (name !is null)
                 {
                     KeyEvent ev;
                     ev.key = name;
-                    ev.phase = KeyPhase.Down;
+                    ev.phase = (lp & (1 << 30)) ? KeyPhase.Repeat : KeyPhase.Down;
                     ev.ctrl = ctrl;
                     ev.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     app.key(ev);
@@ -1806,12 +2356,18 @@ final class StickyHostWindow : IWin32Handler
                 if (c < 32 || c == 127)
                     return 0;
                 import std.conv : to;
-                KeyEvent ev;
-                ev.key = to!string(c);
-                ev.phase = KeyPhase.Down;
-                app.key(ev);
+                app.textInput(textInput(to!string(c)));
                 saveStickyDoc(session);
                 invalidate();
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == TIMER_ANIM)
+            {
+                if (app.tickAnimations() || app.hasActiveAnimations())
+                    invalidate();
+                else
+                    KillTimer(hwnd, TIMER_ANIM);
             }
             return 0;
         case WM_CLOSE:

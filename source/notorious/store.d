@@ -14,6 +14,14 @@ import dew : ColorRgba;
 struct NoteStore
 {
     string rootDir;
+    private NoteDoc[] cachedDocs;
+    private bool cacheValid;
+
+    void invalidateCache() @safe nothrow
+    {
+        cacheValid = false;
+        cachedDocs = null;
+    }
 
     static NoteStore openDefault() @safe
     {
@@ -33,7 +41,7 @@ struct NoteStore
             "Notorious mixes Notepad and sticky notes.\n\n" ~
             "• Catalog: list / grid / search\n" ~
             "• Per-note background color\n" ~
-            "• Text ↔ Canvas mode (Undo to reverse)\n" ~
+            "• Text <-> Canvas mode (Undo to reverse)\n" ~
             "• Ctrl+C copies HTML without the sticky background\n" ~
             "• Ctrl+Shift+C copies Markdown\n";
         save(n);
@@ -46,6 +54,8 @@ struct NoteStore
 
     NoteDoc[] listAll() @trusted
     {
+        if (cacheValid)
+            return cachedDocs.dup;
         NoteDoc[] out_;
         if (!exists(rootDir))
             return out_;
@@ -62,7 +72,9 @@ struct NoteStore
                 return a.pinned;
             return a.updatedIso > b.updatedIso;
         });
-        return out_;
+        cachedDocs = out_;
+        cacheValid = true;
+        return out_.dup;
     }
 
     string[] foldersList() @safe
@@ -110,6 +122,7 @@ struct NoteStore
             now.year, now.month, now.day, now.hour, now.minute, now.second);
         auto text = docToJson(doc).toPrettyString;
         std.file.write(pathFor(doc.id), text);
+        invalidateCache();
     }
 
     void remove(string id) @safe
@@ -117,6 +130,7 @@ struct NoteStore
         auto p = pathFor(id);
         if (exists(p))
             std.file.remove(p);
+        invalidateCache();
     }
 
     NoteDoc[] search(string query) @safe

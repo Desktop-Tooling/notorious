@@ -36,10 +36,12 @@ int main(string[] args)
     bool showVersion;
     bool headlessDemo;
     bool selfTest;
+    string dumpShotsDir;
     auto helpInfo = getopt(args,
         "version", "Print version and exit", &showVersion,
         "headless", "Run one SoftwareBackend frame (CI / smoke)", &headlessDemo,
-        "self-test", "Run automated UI + layout audit across screens", &selfTest);
+        "self-test", "Run automated UI + layout audit across screens", &selfTest,
+        "dump-shots", "Render offscreen GDI PNG screenshots to directory", &dumpShotsDir);
     if (helpInfo.helpWanted)
     {
         defaultGetoptPrinter("Notorious — notes, checklists & canvas studio.", helpInfo.options);
@@ -56,6 +58,8 @@ int main(string[] args)
 
     if (selfTest)
         return runSelfTest(store);
+    if (dumpShotsDir.length)
+        return dumpVisualShots(store, dumpShotsDir);
 
     version (NotoriousWindowed)
     {

@@ -6,23 +6,34 @@ import std.format : format;
 import std.uuid : randomUUID;
 import dew;
 import dui;
+import dui.color_picker;
+import dui.components : GhostIconButton;
+import dui.icons_lucide;
+import dui.overlay;
 import notorious.model;
 import notorious.store;
 import notorious.editor_ui;
 import notorious.ui_kit;
 
-/// Multi-slot vector glyph for Notorious (24x24 viewBox matching `notorious-glyph.svg`).
+/// Multi-slot vector glyph for Notorious matching `notorious-glyph.svg` (amber sticky note + cream back sheet).
 static immutable IconGlyph iconNotoriousGlyph = IconGlyph("notorious", 24f, [
-    // Back tilted cream sheet outline
-    IconLayer(IconColorSlot.fg, false, 1.35f, true, ColorRgba.init, [
-        IconPrim.moveTo(3.2f, 4.0f),
-        IconPrim.lineTo(15.2f, 1.8f),
-        IconPrim.lineTo(17.4f, 6.0f),
+    // Back tilted cream note sheet fill + subtle edge
+    IconLayer(IconColorSlot.custom, true, 0f, true, ColorRgba.rgb(255, 248, 224), [
+        IconPrim.moveTo(3.0f, 4.2f),
+        IconPrim.lineTo(15.2f, 2.0f),
+        IconPrim.lineTo(17.4f, 6.2f),
         IconPrim.lineTo(5.6f, 16.0f),
         IconPrim.close(),
     ]),
-    // Front amber sticky note body with folded bottom-right corner
-    IconLayer(IconColorSlot.accent, true, 0f, true, ColorRgba.init, [
+    IconLayer(IconColorSlot.custom, false, 1.15f, true, ColorRgba.rgb(194, 177, 142), [
+        IconPrim.moveTo(3.0f, 4.2f),
+        IconPrim.lineTo(15.2f, 2.0f),
+        IconPrim.lineTo(17.4f, 6.2f),
+        IconPrim.lineTo(5.6f, 16.0f),
+        IconPrim.close(),
+    ]),
+    // Front warm amber sticky note body with curled bottom-right corner
+    IconLayer(IconColorSlot.custom, true, 0f, true, ColorRgba.rgb(246, 190, 61), [
         IconPrim.moveTo(5.5f, 5.2f),
         IconPrim.lineTo(21.5f, 5.2f),
         IconPrim.lineTo(21.5f, 16.5f),
@@ -30,8 +41,24 @@ static immutable IconGlyph iconNotoriousGlyph = IconGlyph("notorious", 24f, [
         IconPrim.lineTo(5.5f, 22.0f),
         IconPrim.close(),
     ]),
-    // Nib & calligraphic ink accent
-    IconLayer(IconColorSlot.fg, false, 1.65f, true, ColorRgba.init, [
+    // Crisp bevel + curled flap highlight
+    IconLayer(IconColorSlot.custom, false, 1.1f, true, ColorRgba.rgb(212, 136, 15), [
+        IconPrim.moveTo(5.5f, 5.2f),
+        IconPrim.lineTo(21.5f, 5.2f),
+        IconPrim.lineTo(21.5f, 16.5f),
+        IconPrim.lineTo(16.2f, 22.0f),
+        IconPrim.lineTo(5.5f, 22.0f),
+        IconPrim.close(),
+    ]),
+    // Light amber flap highlight
+    IconLayer(IconColorSlot.custom, true, 0f, true, ColorRgba.rgb(255, 225, 125), [
+        IconPrim.moveTo(16.2f, 22.0f),
+        IconPrim.lineTo(16.4f, 16.6f),
+        IconPrim.lineTo(21.5f, 16.5f),
+        IconPrim.close(),
+    ]),
+    // Dark ink fountain nib & calligraphic stroke (high contrast on amber in light & dark mode)
+    IconLayer(IconColorSlot.custom, false, 1.75f, true, ColorRgba.rgb(24, 32, 44), [
         IconPrim.moveTo(15.8f, 9.2f),
         IconPrim.lineTo(11.4f, 13.6f),
         IconPrim.line(8.2f, 18.2f, 14.0f, 17.6f),
@@ -42,11 +69,13 @@ struct StickySession
 {
     NoteStore* store;
     NoteDoc doc;
+    ColorPickerState colorPicker;
     State!string title = State!string("");
     State!string bodyText = State!string("");
     State!string newChecklistText = State!string("");
     State!int tick = State!int(0);
     bool alwaysOnTop;
+    bool isDark;
     void delegate() @safe onSaved;
     void delegate(string id) @safe onOpenInMain;
     void delegate() @safe onRequestClose;
@@ -56,6 +85,8 @@ void initStickyFromDoc(ref StickySession st, ref NoteStore store, NoteDoc doc) @
 {
     st.store = &store;
     st.doc = doc;
+    if (st.colorPicker is null)
+        st.colorPicker = new ColorPickerState();
     st.title = doc.title;
     st.bodyText = doc.bodyText;
 }
@@ -73,21 +104,17 @@ void saveStickyDoc(ref StickySession st) @safe
 
 void cycleStickyColor(ref StickySession st) @safe
 {
-    static immutable ColorRgba[] palette = [
-        ColorRgba.rgb(255, 249, 196),
-        ColorRgba.rgb(200, 230, 255),
-        ColorRgba.rgb(220, 255, 220),
-        ColorRgba.rgb(255, 220, 230),
-        ColorRgba.rgb(245, 245, 248),
-    ];
     size_t idx = 0;
-    foreach (i, c; palette)
-        if (c.r == st.doc.background.r && c.g == st.doc.background.g && c.b == st.doc.background.b)
+    foreach (i, c; defaultStickyColors)
+    {
+        if ((c.light.r == st.doc.background.r && c.light.g == st.doc.background.g && c.light.b == st.doc.background.b)
+            || (c.dark.r == st.doc.background.r && c.dark.g == st.doc.background.g && c.dark.b == st.doc.background.b))
         {
-            idx = (i + 1) % palette.length;
+            idx = (i + 1) % defaultStickyColors.length;
             break;
         }
-    st.doc.background = palette[idx];
+    }
+    st.doc.background = defaultStickyColors[idx].light;
     saveStickyDoc(st);
     st.tick = st.tick.value + 1;
 }
@@ -108,6 +135,30 @@ void toggleStickyChecklistMode(ref StickySession st) @safe
         st.onSaved();
 }
 
+private void addStickyChecklistItem(ref StickySession st) @safe
+{
+    import std.string : strip;
+    auto txt = st.newChecklistText.value.strip;
+    if (!txt.length)
+        return;
+    st.doc.checklist ~= ChecklistItem(randomUUID().toString, txt, false);
+    st.newChecklistText = "";
+    saveStickyDoc(st);
+    st.tick = st.tick.value + 1;
+}
+
+private ClickHandler makeStickyToggleClick(StickySession* sp, size_t idx) @trusted
+{
+    return () @trusted {
+        if (idx < sp.doc.checklist.length)
+        {
+            sp.doc.checklist[idx].done = !sp.doc.checklist[idx].done;
+            saveStickyDoc(*sp);
+            sp.tick = sp.tick.value + 1;
+        }
+    };
+}
+
 /// Bind all sticky note interactive State values to `app`.
 void bindStickyStates(ref DuiApp app, ref StickySession st) @safe
 {
@@ -117,26 +168,71 @@ void bindStickyStates(ref DuiApp app, ref StickySession st) @safe
     app.bind(st.tick);
 }
 
-/// Frameless sticky note surface: ZERO X, max, or min window buttons.
-/// Drag strip along the top edge moves the note; right-click or Ctrl+W / Escape manages it.
+/// Frameless sticky note surface with light/dark color math, crisp contrast text, and Lucide icons.
 Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
 {
     const vw = app.dew.width > 0 ? app.dew.width : 340f;
     beginKitBuild(vw);
 
     auto sp = &st;
-    // Header drag strip: no X, min, or max buttons!
+    auto ap = &app;
+    if (st.colorPicker is null)
+        st.colorPicker = new ColorPickerState();
+    const bool dark = st.isDark || relativeLuminance(app.theme.current.colors.windowBackground) < 0.5f;
+    const bg = resolveStickyThemeColor(st.doc.background, dark);
+    const fg = contrastTextFor(bg);
+
+    if (ap.buildOverlay is null)
+    {
+        ap.buildOverlay = (ref UiBuilder ui, float ow, float oh) @safe {
+            if (ap.overlays.activeId == "sticky-color")
+            {
+                if (sp.colorPicker.customDialogOpen)
+                {
+                    return buildCustomColorDialog(sp.colorPicker, dark,
+                        (ColorRgba c) @safe {
+                            sp.doc.background = c;
+                            sp.colorPicker.customDialogOpen = false;
+                            saveStickyDoc(*sp);
+                            ap.overlays.close();
+                            sp.tick = sp.tick.value + 1;
+                        },
+                        () @safe {
+                            sp.colorPicker.customDialogOpen = false;
+                            ap.requestRebuild();
+                        });
+                }
+                return buildColorPickerPopover(sp.doc.background, dark, sp.colorPicker,
+                    (ColorRgba c) @safe {
+                        sp.doc.background = c;
+                        saveStickyDoc(*sp);
+                        sp.tick = sp.tick.value + 1;
+                    },
+                    () @safe {
+                        ap.overlays.open("sticky-color", ap.overlays.anchorX, ap.overlays.anchorY, 24, 24, 340, 310);
+                    },
+                    () @safe { ap.overlays.close(); });
+            }
+            return Spacer(0);
+        };
+    }
+
     auto header = HStack(
-        VectorIcon(&iconNotoriousGlyph, 14),
+        VectorIcon(&iconNotoriousGlyph, 16),
         VStack(
-            FieldBox(st.title, "Sticky title…", 26)
+            FieldBox(st.title, "Sticky title…", 26, null, null, "sticky-title-" ~ st.doc.id)
         ).flexGrow(1).alignItems(AlignItems.Stretch),
-        StyledButton(st.doc.isChecklist ? "Note" : "List", ButtonVariant.plain, () @safe {
+        GhostIconButton(st.doc.isChecklist ? lucideFileText() : lucideSquareCheck(), () @safe {
             toggleStickyChecklistMode(*sp);
-        }),
-        StyledButton("Color", ButtonVariant.plain, () @safe {
-            cycleStickyColor(*sp);
-        }),
+        }, st.doc.isChecklist, 24, 14),
+        ColorPickerTrigger(st.doc.background, dark, () @trusted {
+            const ax = ap.lastPointerX > 0 ? ap.lastPointerX - 180f : vw - 250f;
+            const ay = ap.lastPointerY > 0 ? ap.lastPointerY + 6f : 36f;
+            if (ap.overlays.activeId == "sticky-color")
+                ap.overlays.close();
+            else
+                ap.overlays.open("sticky-color", ax, ay, 28, 24, 250, 260);
+        }, null, 13f),
     )
         .spacing(6)
         .paddingXY(8, 6)
@@ -151,32 +247,16 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
         Widget[] chkRows;
         foreach (i, item; st.doc.checklist)
         {
-            const idx = i;
             chkRows ~= HStack(
                 CheckBox(item.text.length ? item.text : "(task)", item.done)
                     .flexGrow(1)
-                    .onClick(() @safe {
-                        if (idx < sp.doc.checklist.length)
-                        {
-                            sp.doc.checklist[idx].done = !sp.doc.checklist[idx].done;
-                            saveStickyDoc(*sp);
-                            sp.tick = sp.tick.value + 1;
-                        }
-                    }),
+                    .onClick(makeStickyToggleClick(sp, i)),
             ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100));
         }
         auto addRow = HStack(
-            VStack(FieldBox(st.newChecklistText, "Add item…", 28)).flexGrow(1),
-            StyledButton("+", ButtonVariant.accent, () @safe {
-                import std.string : strip;
-                auto txt = sp.newChecklistText.value.strip;
-                if (!txt.length)
-                    return;
-                sp.doc.checklist ~= ChecklistItem(randomUUID().toString, txt, false);
-                sp.newChecklistText = "";
-                saveStickyDoc(*sp);
-                sp.tick = sp.tick.value + 1;
-            }),
+            VStack(FieldBox(st.newChecklistText, "Add item…", 28, () @safe { addStickyChecklistItem(*sp); },
+                null, "sticky-chk-add-" ~ st.doc.id)).flexGrow(1),
+            GhostIconButton(lucidePlus(), () @safe { addStickyChecklistItem(*sp); }, false, 26, 14),
         ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100));
 
         content = VStack(
@@ -186,8 +266,10 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
     }
     else
     {
-        content = boundTextArea(st.bodyText, "Jot a quick note… (Right-click top bar for menu)")
-            .background(st.doc.background)
+        content = boundTextArea(st.bodyText, "Jot a quick note… (Right-click top bar for menu)", 120f,
+                null, "sticky-body-" ~ st.doc.id)
+            .background(bg)
+            .color(fg)
             .fontSize(14f)
             .padding(10)
             .width(Length.percent(100))
@@ -201,7 +283,7 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
             .height(Length.percent(100))
             .alignItems(AlignItems.Stretch)
     )
-        .background(st.doc.background)
+        .background(bg)
         .width(Length.percent(100))
         .height(Length.percent(100))
         .alignItems(AlignItems.Stretch);

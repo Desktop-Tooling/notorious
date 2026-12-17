@@ -51,6 +51,15 @@ void resetScroll(string key) @trusted nothrow
     setScrollOffset(key, 0);
 }
 
+void syncScrollOffsetsFromStore(ref NodeStore store) @trusted nothrow
+{
+    foreach (a; gScrollAreas)
+    {
+        if (a.id.valid && a.id.index < store.length)
+            setScrollOffset(a.key, store[a.id].scrollY);
+    }
+}
+
 private struct Sz
 {
     float w = 0;
@@ -97,27 +106,26 @@ private Sz fixNode(ref NodeStore s, NodeId id, NodeKind parentKind, bool parentS
     {
     case NodeKind.Text:
     case NodeKind.Button:
-    case NodeKind.TextField:
-    case NodeKind.CheckBox:
         {
             auto label = n.text.length ? n.text : n.placeholder;
             r.w = measureText(label, n.fontSize, n.bold, n.fontFamily) + n.padX * 2;
-            if (n.kind == NodeKind.Button || n.kind == NodeKind.TextField)
+            if (n.kind == NodeKind.Button)
                 r.w += 16;
-            if (n.kind == NodeKind.CheckBox)
-                r.w += n.fontSize + 8;
-            if (n.kind == NodeKind.TextField && n.multiline)
-            {
-                size_t lines = 1;
-                foreach (ch; n.text)
-                    if (ch == '\n')
-                        lines++;
-                if (!n.text.length)
-                    lines = 4;
-                r.h = lines * n.fontSize * 1.35f + n.padY * 2;
-            }
-            else
-                r.h = n.fontSize * (n.bold ? 1.4f : 1.25f) + n.padY * 2;
+            r.h = n.fontSize * (n.bold ? 1.4f : 1.25f) + n.padY * 2;
+        }
+        break;
+    case NodeKind.TextField:
+        r.w = n.width.kind == Length.Kind.Px ? n.width.value : 180f;
+        if (n.multiline)
+            r.h = n.height.kind == Length.Kind.Px ? n.height.value : 140f;
+        else
+            r.h = n.fontSize * 1.4f + n.padY * 2;
+        break;
+    case NodeKind.CheckBox:
+        {
+            auto label = n.text.length ? n.text : n.placeholder;
+            r.w = measureText(label, n.fontSize, n.bold, n.fontFamily) + n.padX * 2 + n.fontSize + 8;
+            r.h = n.fontSize * (n.bold ? 1.4f : 1.25f) + n.padY * 2;
         }
         break;
     case NodeKind.Icon:
@@ -158,7 +166,7 @@ private Sz fixNode(ref NodeStore s, NodeId id, NodeKind parentKind, bool parentS
             && !(n.flexGrow > 0 && parentVertical)
             && !(parentKind == NodeKind.HStack && parentStretch))
             n.height = Length.px(r.h);
-        if (n.width.kind == Length.Kind.Auto && parentKind == NodeKind.HStack && n.flexGrow <= 0)
+        if (n.width.kind == Length.Kind.Auto && parentKind == NodeKind.HStack && n.flexGrow <= 0 && n.width.kind != Length.Kind.Percent)
             n.width = Length.px(r.w);
     }
     return r;
@@ -270,10 +278,11 @@ Widget ClickRow(Widget content, bool selected, ClickHandler onClick) @trusted
     return hintSurface(row, selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 6);
 }
 
-Widget FieldBox(ref State!string target, const(char)[] placeholder, float heightPx = 32f) @trusted
+Widget FieldBox(ref State!string target, const(char)[] placeholder, float heightPx = 32f,
+    void delegate() @safe onEnter = null, TextEditState explicitState = null, string fieldKey = null) @trusted
 {
     return hintSurface(
-        boundTextField(target, placeholder)
+        boundTextField(target, placeholder, onEnter, explicitState, fieldKey)
             .width(Length.percent(100))
             .height(heightPx),
         SurfaceRole.none, false, 6);

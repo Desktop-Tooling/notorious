@@ -1,19 +1,30 @@
-/// Responsive 3-pane workspace + windowed/headless hosts for Notorious.
+/// Responsive 3-pane workspace + SplitPane dividers + windowed/headless hosts for Notorious.
 module notorious.host;
 
-import std.stdio;
+import std.algorithm : clamp;
+import std.conv : to;
+import std.format : format;
 import std.path : buildPath, dirName;
+import std.stdio;
 import dew;
 import dew.inspect : auditLayout, LayoutIssueKind;
 import dui;
+import dui.color_picker;
 import dui.deep_link : DeepLinkController;
+import dui.font_size_picker;
+import dui.icons_lucide;
+import dui.scrollbar : ScrollbarStyle;
+import dui.split_button;
+import dui.split_pane;
 import dui.updates_diagnostics;
 import app_essentials;
 import notorious.versioninfo;
 import notorious.ui_kit;
-import notorious.store;
 import notorious.model;
+import notorious.settings;
+import notorious.store;
 import notorious.catalog_ui;
+import notorious.copy_as;
 import notorious.editor_ui;
 import notorious.about;
 import notorious.sticky_ui;
@@ -32,6 +43,7 @@ enum Screen : ubyte
 struct AppSession
 {
     NoteStore store;
+    NotoriousSettings settings;
     Screen screen = Screen.workspace;
     CatalogState catalog;
     EditorState editor;
@@ -41,6 +53,9 @@ struct AppSession
     State!bool updVerboseLogs = State!bool(false);
     State!string updFeedback = State!string("");
     State!int tick = State!int(0);
+    State!float sidebarWidth = State!float(196f);
+    State!float catalogWidth = State!float(296f);
+    NodeId hideCloseBtnId;
     bool isDark;
     void delegate() @safe onHideMain;
     void delegate(NoteDoc) @safe onOpenSticky;
@@ -71,6 +86,31 @@ private void initEssentials(ref AppSession s) @trusted
 void wireCatalog(ref AppSession s) @trusted
 {
     s.catalog.store = &s.store;
+    s.settings = loadNotoriousSettings(s.store.rootDir);
+    s.sidebarWidth = clamp(s.settings.sidebarWidth, 140f, 340f);
+    s.catalogWidth = clamp(s.settings.catalogWidth, 220f, 520f);
+    if (s.settings.hasThemeOverride)
+        s.isDark = s.settings.isDark;
+
+    s.editor.fontSize = clamp(s.settings.fontSize, 8, 72);
+    s.editor.copyAs.sourceWidth = clamp(s.settings.sourceNavWidth, 220f, 760f);
+    s.editor.colorPicker = new ColorPickerState();
+    s.editor.colorPicker.customColors = s.settings.customColors.dup;
+    s.editor.fontSizePicker = new FontSizePickerState(s.settings.fontSize);
+
+    auto sp = &s;
+    s.editor.colorPicker.onCustomSaved = (ColorRgba c) @trusted {
+        addCustomColor(sp.settings, c);
+        saveNotoriousSettings(sp.store.rootDir, sp.settings);
+    };
+    s.editor.onSettingsChanged = () @trusted {
+        sp.settings.fontSize = sp.editor.fontSize.value;
+        sp.settings.sourceNavWidth = sp.editor.copyAs.sourceWidth.value;
+        sp.settings.sidebarWidth = sp.sidebarWidth.value;
+        sp.settings.catalogWidth = sp.catalogWidth.value;
+        saveNotoriousSettings(sp.store.rootDir, sp.settings);
+    };
+
     initEssentials(s);
 
     auto existing = s.store.listAll();
@@ -83,88 +123,168 @@ void wireCatalog(ref AppSession s) @trusted
     }
 
     s.editor.onBack = () @safe {
-        s.screen = Screen.workspace;
-        s.tick = s.tick.value + 1;
+        sp.screen = Screen.workspace;
+        sp.tick = sp.tick.value + 1;
     };
     s.editor.onSaved = () @safe {
-        s.catalog.selectedId = s.editor.doc.id;
-        s.tick = s.tick.value + 1;
+        sp.catalog.selectedId = sp.editor.doc.id;
+        sp.tick = sp.tick.value + 1;
     };
     s.editor.onPopOutSticky = (NoteDoc d) @safe {
-        if (s.onOpenSticky !is null)
-            s.onOpenSticky(d);
+        if (sp.onOpenSticky !is null)
+            sp.onOpenSticky(d);
     };
     s.editor.onDeleted = (string deletedId) @safe {
-        auto rest = s.store.listAll();
+        auto rest = sp.store.listAll();
         if (rest.length)
         {
-            s.editor.doc = rest[0];
-            s.catalog.selectedId = rest[0].id;
-            syncFromDoc(s.editor);
+            sp.editor.doc = rest[0];
+            sp.catalog.selectedId = rest[0].id;
+            syncFromDoc(sp.editor);
         }
         else
         {
-            auto blank = newNote("Untitled", s.catalog.filterMode == SidebarFilter.folder ? s.catalog.activeFolder : "Inbox");
-            s.store.save(blank);
-            s.editor.doc = blank;
-            s.catalog.selectedId = blank.id;
-            syncFromDoc(s.editor);
+            auto blank = newNote("Untitled", sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox");
+            sp.store.save(blank);
+            sp.editor.doc = blank;
+            sp.catalog.selectedId = blank.id;
+            syncFromDoc(sp.editor);
         }
-        s.tick = s.tick.value + 1;
+        sp.tick = sp.tick.value + 1;
     };
 
     s.catalog.onNew = () @safe {
-        auto folder = s.catalog.filterMode == SidebarFilter.folder ? s.catalog.activeFolder : "Inbox";
+        auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
         auto n = newNote("Untitled Note", folder, false);
-        s.store.save(n);
-        openEditor(s, n.id);
+        sp.store.save(n);
+        openEditor(*sp, n.id);
     };
     s.catalog.onNewChecklist = () @safe {
-        auto folder = s.catalog.filterMode == SidebarFilter.folder ? s.catalog.activeFolder : "Inbox";
+        auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
         auto n = newNote("New Checklist", folder, true);
-        s.store.save(n);
-        openEditor(s, n.id);
+        sp.store.save(n);
+        openEditor(*sp, n.id);
     };
-    s.catalog.onOpen = (string id) @safe { openEditor(s, id); };
-    s.catalog.onSettings = () @safe { s.screen = Screen.settings; s.tick = s.tick.value + 1; };
-    s.catalog.onAbout = () @safe { s.screen = Screen.about; s.tick = s.tick.value + 1; };
-    s.catalog.onHelp = () @safe { s.screen = Screen.help_; s.tick = s.tick.value + 1; };
+    s.catalog.onNewSticky = () @safe {
+        auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
+        auto n = newNote("Sticky Note", folder, false);
+        sp.store.save(n);
+        if (sp.onOpenSticky !is null)
+            sp.onOpenSticky(n);
+        sp.tick = sp.tick.value + 1;
+    };
+    s.catalog.onOpen = (string id) @safe { openEditor(*sp, id); };
+    s.catalog.onSettings = () @safe { sp.screen = Screen.settings; sp.tick = sp.tick.value + 1; };
+    s.catalog.onAbout = () @safe { sp.screen = Screen.about; sp.tick = sp.tick.value + 1; };
+    s.catalog.onHelp = () @safe { sp.screen = Screen.help_; sp.tick = sp.tick.value + 1; };
     s.catalog.onChanged = () @safe {
-        s.screen = Screen.workspace;
-        auto vis = filteredCatalogNotes(s.catalog);
+        sp.screen = Screen.workspace;
+        auto vis = filteredCatalogNotes(sp.catalog);
         if (vis.length)
         {
             bool found = false;
             foreach (ref d; vis)
-                if (d.id == s.catalog.selectedId)
+                if (d.id == sp.catalog.selectedId)
                 {
                     found = true;
                     break;
                 }
             if (!found)
-                openEditor(s, vis[0].id);
+                openEditor(*sp, vis[0].id);
         }
-        s.tick = s.tick.value + 1;
+        sp.tick = sp.tick.value + 1;
     };
     s.catalog.onDump = () @safe {
-        auto p = writeDebugDump(s.store);
-        s.catalog.status = "Dump: " ~ p;
-        s.tick = s.tick.value + 1;
+        auto p = writeDebugDump(sp.store);
+        sp.catalog.status = "Dump: " ~ p;
+        sp.tick = sp.tick.value + 1;
     };
 }
 
 void openEditor(ref AppSession s, string id) @trusted
 {
+    if (s.editor.store !is null && s.editor.doc.id.length && s.editor.doc.id != id)
+        saveNote(s.editor);
     s.editor.store = &s.store;
     s.editor.doc = s.store.load(id);
     s.catalog.selectedId = id;
     syncFromDoc(s.editor);
+    if (!s.editor.doc.spans.length)
+    {
+        s.editor.fontSize = clamp(s.settings.fontSize, 8, 72);
+        if (s.editor.fontSizePicker !is null)
+            s.editor.fontSizePicker.customSizeInput = to!string(s.editor.fontSize.value);
+    }
     s.editor.status = "";
     s.screen = Screen.workspace;
     s.tick = s.tick.value + 1;
 }
 
-private Widget renderUpdatesPane(ref AppSession s) @trusted
+private void setupOverlays(ref AppSession s, ref DuiApp app) @trusted
+{
+    if (app.buildOverlay !is null)
+        return;
+    auto sp = &s;
+    auto ap = &app;
+    app.buildOverlay = (ref UiBuilder ui, float ow, float oh) @trusted {
+        if (ap.overlays.activeId == "color-picker")
+        {
+            if (sp.editor.colorPicker.customDialogOpen)
+            {
+                return buildCustomColorDialog(sp.editor.colorPicker, sp.isDark,
+                    (ColorRgba c) @safe {
+                        pushUndo(sp.editor);
+                        sp.editor.doc.background = c;
+                        sp.editor.colorPicker.customDialogOpen = false;
+                        saveNote(sp.editor);
+                        ap.overlays.close();
+                        ap.requestRebuild();
+                    },
+                    () @safe {
+                        sp.editor.colorPicker.customDialogOpen = false;
+                        ap.requestRebuild();
+                    });
+            }
+            return buildColorPickerPopover(sp.editor.doc.background, sp.isDark, sp.editor.colorPicker,
+                (ColorRgba c) @safe {
+                    pushUndo(sp.editor);
+                    sp.editor.doc.background = c;
+                    saveNote(sp.editor);
+                    ap.requestRebuild();
+                },
+                () @safe {
+                    ap.overlays.open("color-picker", ap.overlays.anchorX, ap.overlays.anchorY, 24, 24, 340, 310);
+                },
+                () @safe { ap.overlays.close(); });
+        }
+        if (ap.overlays.activeId == "copy-menu")
+        {
+            return buildSplitDropdownMenu(
+                buildCopyMenuActions(sp.editor.doc, sp.editor.copyAs, sp.editor.status),
+                () @safe {
+                    ap.overlays.close();
+                    ap.requestRebuild();
+                });
+        }
+        if (ap.overlays.activeId == "font-menu")
+        {
+            return buildFontSizeDropdownMenu(
+                sp.editor.fontSize.value,
+                sp.editor.fontSizePicker,
+                (int sz) @safe {
+                    sp.editor.fontSize = sz;
+                    sp.editor.fontSizePicker.customSizeInput = to!string(sz);
+                    if (sp.editor.onSettingsChanged !is null)
+                        sp.editor.onSettingsChanged();
+                    ap.requestRebuild();
+                },
+                () @safe { ap.overlays.close(); });
+        }
+        return Spacer(0);
+    };
+}
+
+private Widget renderUpdatesPane(ref AppSession s, ref DuiApp app) @trusted
 {
     initEssentials(s);
     auto snap = s.essentials.snapshot();
@@ -199,6 +319,7 @@ private Widget renderUpdatesPane(ref AppSession s) @trusted
     UpdatesDiagnosticsActions acts;
     auto ess = s.essentials;
     auto sp = &s;
+    auto ap = &app;
     acts.onCheckForUpdates = () @trusted {
         auto st = ess.checkForUpdates();
         sp.updFeedback = st.statusMessage;
@@ -213,16 +334,34 @@ private Widget renderUpdatesPane(ref AppSession s) @trusted
     acts.onOpenLogFile = () @trusted { ess.openLogFile(); };
     acts.onOpenLogsFolder = () @trusted { ess.openLogsFolder(); };
 
+    auto appearanceCard = Card(
+        Label("Scrollbar & Typography", LabelStyle.headline),
+        HStack(
+            Label("Scrollbar Mode:", LabelStyle.secondary),
+            StyledButton("Proximity Expand",
+                s.settings.scrollbarStyle != "macos" ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @trusted {
+                    sp.settings.scrollbarStyle = "proximity";
+                    ap.scrollbars.style = ScrollbarStyle.proximityExpand;
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    ap.requestRebuild();
+                }),
+            StyledButton("macOS Auto-Hide Overlay",
+                s.settings.scrollbarStyle == "macos" ? ButtonVariant.accent : ButtonVariant.bordered,
+                () @trusted {
+                    sp.settings.scrollbarStyle = "macos";
+                    ap.scrollbars.style = ScrollbarStyle.macOsOverlay;
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    ap.requestRebuild();
+                }),
+        ).spacing(8).alignItems(AlignItems.Center),
+        Label(format("Default Editor Font Size: %s pt · Bundled Sans: Google Sans", s.settings.fontSize), LabelStyle.caption),
+    );
+
     return ScrollArea_("settings-scroll",
         VStack(
-            HStack(
-                Label("Settings & Diagnostics", LabelStyle.title1),
-                Spacer(),
-                StyledButton("Back to Notes", ButtonVariant.secondary, () @safe {
-                    sp.screen = Screen.workspace;
-                    sp.tick = sp.tick.value + 1;
-                }),
-            ).width(Length.percent(100)),
+            Label("Settings & Diagnostics", LabelStyle.title1),
+            appearanceCard,
             UpdatesDiagnosticsSection(m, acts, s.updAutoCheck, s.updVerboseLogs, &s.deepLink),
         ).spacing(12).padding(16).width(Length.percent(100)).alignItems(AlignItems.Stretch));
 }
@@ -231,50 +370,48 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
 {
     const vw = app.dew.width > 0 ? app.dew.width : 1180f;
     beginKitBuild(vw);
+    setupOverlays(s, app);
 
     auto sp = &s;
     auto ap = &app;
-    // Edgeless draggable top bar with logo, zero minimize/maximize chrome, and Close-to-Tray Hide
+
+    const closeHovered = s.hideCloseBtnId.valid && app.hoveredNode == s.hideCloseBtnId;
+    auto closeBtn = SoftCloseButton(
+        () @safe {
+            if (sp.onHideMain !is null)
+                sp.onHideMain();
+        },
+        &app.anims,
+        closeHovered,
+        28f,
+        14f,
+        "main-soft-close");
+    s.hideCloseBtnId = closeBtn.id;
+
+    // Clean top bar (subtitle removed, duplicate create buttons moved into notes list, SoftCloseButton)
     auto topBar = hintSurface(
         HStack(
             VectorIcon(&iconNotoriousGlyph, 20),
             Label("Notorious", LabelStyle.title3),
-            Label("Notes · Sticky · Checklists", LabelStyle.caption),
             Spacer().windowDragRegion(true),
-            StyledButton("+ Note", ButtonVariant.accent, () @safe {
-                if (sp.catalog.onNew !is null)
-                    sp.catalog.onNew();
-            }),
-            StyledButton("+ Checklist", ButtonVariant.secondary, () @safe {
-                if (sp.catalog.onNewChecklist !is null)
-                    sp.catalog.onNewChecklist();
-            }),
-            StyledButton("+ Sticky", ButtonVariant.bordered, () @safe {
-                auto folder = sp.catalog.filterMode == SidebarFilter.folder ? sp.catalog.activeFolder : "Inbox";
-                auto n = newNote("Sticky Note", folder, false);
-                sp.store.save(n);
-                if (sp.onOpenSticky !is null)
-                    sp.onOpenSticky(n);
-                sp.tick = sp.tick.value + 1;
-            }),
-            VectorIconButton(s.isDark ? &iconSun : &iconMoon, () @safe {
+            VectorIconButton(s.isDark ? &iconSun : &iconMoon, () @trusted {
                 sp.isDark = !sp.isDark;
+                sp.settings.hasThemeOverride = true;
+                sp.settings.isDark = sp.isDark;
+                saveNotoriousSettings(sp.store.rootDir, sp.settings);
                 ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
                 ap.requestRebuild();
             }),
-            VectorIconButton(&iconSettingsCog, () @safe {
+            VectorIconButton(&iconSettingsCog, () @trusted {
                 sp.screen = Screen.settings;
                 sp.tick = sp.tick.value + 1;
             }),
-            StyledButton("Hide", ButtonVariant.plain, () @safe {
-                if (sp.onHideMain !is null)
-                    sp.onHideMain();
-            }),
+            closeBtn,
         )
             .spacing(6)
             .paddingXY(10, 6)
             .width(Length.percent(100))
-            .height(44f)
+            .height(42f)
             .alignItems(AlignItems.Center)
             .windowDragRegion(true),
         SurfaceRole.titleBar, false);
@@ -282,63 +419,93 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
     auto sidebar = buildSidebarPane(s.catalog,
         s.screen == Screen.settings, s.screen == Screen.about, s.screen == Screen.help_);
 
+    auto openColorOverlay = () @trusted {
+        const ax = ap.lastPointerX > 0 ? ap.lastPointerX - 80f : 560f;
+        const ay = ap.lastPointerY > 0 ? ap.lastPointerY + 6f : 110f;
+        if (ap.overlays.activeId == "color-picker")
+            ap.overlays.close();
+        else
+            ap.overlays.open("color-picker", ax, ay, 28, 28, 250, 260);
+    };
+
+    auto openCopyOverlay = () @trusted {
+        const ax = ap.lastPointerX > 0 ? ap.lastPointerX - 180f : vw - 260f;
+        const ay = ap.lastPointerY > 0 ? ap.lastPointerY + 6f : 110f;
+        if (ap.overlays.activeId == "copy-menu")
+            ap.overlays.close();
+        else
+            ap.overlays.open("copy-menu", ax, ay, 28, 28, 240, 290, true);
+    };
+
+    auto openFontOverlay = () @trusted {
+        const ax = ap.lastPointerX > 0 ? ap.lastPointerX - 90f : vw - 360f;
+        const ay = ap.lastPointerY > 0 ? ap.lastPointerY + 6f : 142f;
+        if (ap.overlays.activeId == "font-menu")
+            ap.overlays.close();
+        else
+            ap.overlays.open("font-menu", ax, ay, 28, 28,
+                sp.editor.fontSizePicker.dropdownWidth,
+                sp.editor.fontSizePicker.dropdownHeight,
+                true);
+    };
+
     Widget mainPane;
     final switch (s.screen)
     {
     case Screen.workspace:
-        if (vw >= 960f)
+        if (vw >= 900f)
         {
-            auto mid = VStack(buildCatalog(s.catalog))
-                .width(296).height(Length.percent(100)).alignItems(AlignItems.Stretch);
-            auto ed = VStack(buildEditor(s.editor))
-                .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
-            mainPane = HStack(mid, Separator(true), ed)
-                .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            auto mid = VStack(buildCatalog(s.catalog, s.isDark))
+                .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            auto ed = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
+                    openColorOverlay, openCopyOverlay, openFontOverlay))
+                .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+            mainPane = SplitPane("workspace-catalog-split", mid, ed, s.catalogWidth, false, 220f, 520f,
+                (float nw) @trusted {
+                    sp.settings.catalogWidth = nw;
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                });
         }
         else
         {
-            mainPane = VStack(buildEditor(s.editor))
+            mainPane = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
+                    openColorOverlay, openCopyOverlay, openFontOverlay))
                 .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         }
         break;
     case Screen.catalog:
-        mainPane = VStack(buildCatalog(s.catalog))
+        mainPane = VStack(buildCatalog(s.catalog, s.isDark))
             .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         break;
     case Screen.editor:
-        mainPane = VStack(buildEditor(s.editor))
+        mainPane = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
+                openColorOverlay, openCopyOverlay, openFontOverlay))
             .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         break;
     case Screen.settings:
-        mainPane = VStack(renderUpdatesPane(s))
+        mainPane = VStack(renderUpdatesPane(s, app))
             .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         break;
     case Screen.about:
-        mainPane = VStack(
-            buildAbout(),
-            HStack(StyledButton("Back to Notes", ButtonVariant.secondary, () @safe {
-                sp.screen = Screen.workspace;
-                sp.tick = sp.tick.value + 1;
-            })).paddingXY(20, 0)
-        ).spacing(8).flexGrow(1).height(Length.percent(100));
+        mainPane = VStack(buildAbout())
+            .spacing(8).flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         break;
     case Screen.help_:
         mainPane = VStack(
             Label("Help & Keyboard Shortcuts", LabelStyle.title1),
-            Label("TickTick-style workflow: organize notes into Folders, Pin urgent notes, and convert any note <-> interactive Checklist with one click.", LabelStyle.body),
+            Label("TickTick-style workflow: organize notes into Folders, Pin urgent notes, and toggle between Note and Checklist anytime.", LabelStyle.body),
             Label("Plain | Doc | Canvas: switch modes anytime. Text -> Canvas is reversible via Undo until diagram shapes exist.", LabelStyle.body),
-            Label("Shortcuts: Ctrl+S Save · Ctrl+C Copy HTML · Ctrl+Shift+C Copy as… (Markdown, AsciiDoc, CentrMark, RST, HTML, RTF) · Ctrl+Z/Y Undo/Redo.", LabelStyle.body),
+            Label("Shortcuts: Ctrl+S Save · Ctrl+C Copy selection or HTML · Ctrl+Shift+C Copy as… (Markdown, AsciiDoc, CentrMark, RST, HTML, RTF) · Ctrl+Z/Y Undo/Redo.", LabelStyle.body),
             Label("Report issues: https://github.com/Desktop-Tooling/notorious/issues", LabelStyle.tertiary),
-            StyledButton("Back to Notes", ButtonVariant.secondary, () @safe {
-                sp.screen = Screen.workspace;
-                sp.tick = sp.tick.value + 1;
-            }),
         ).spacing(10).padding(20).flexGrow(1).height(Length.percent(100));
         break;
     }
 
-    auto body = HStack(sidebar, Separator(true), mainPane)
-        .flexGrow(1).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+    auto body = SplitPane("workspace-sidebar-split", sidebar, mainPane, s.sidebarWidth, false, 140f, 340f,
+        (float sw) @trusted {
+            sp.settings.sidebarWidth = sw;
+            saveNotoriousSettings(sp.store.rootDir, sp.settings);
+        });
 
     return VStack(topBar, Separator(), body)
         .width(Length.percent(100))
@@ -352,6 +519,7 @@ void bindEditorStates(ref DuiApp app, ref EditorState ed) @safe
     app.bind(ed.folder);
     app.bind(ed.bodyText);
     app.bind(ed.newChecklistText);
+    app.bind(ed.canvasQuickText);
     app.bind(ed.status);
     app.bind(ed.fontSize);
     app.bind(ed.bold);
@@ -363,11 +531,14 @@ void bindEditorStates(ref DuiApp app, ref EditorState ed) @safe
     app.bind(ed.copyAs.showNavigator);
     app.bind(ed.copyAs.showPreview);
     app.bind(ed.copyAs.compareMode);
+    app.bind(ed.copyAs.sourceWidth);
 }
 
 private void bindAllSession(ref DuiApp app, ref AppSession s) @safe
 {
     app.bind(s.tick);
+    app.bind(s.sidebarWidth);
+    app.bind(s.catalogWidth);
     app.bind(s.catalog.search);
     app.bind(s.catalog.viewMode);
     app.bind(s.catalog.status);
@@ -396,9 +567,36 @@ void runHeadlessCatalog(ref NoteStore store) @trusted
         " cmds=", app.dew.list.cmds.length);
 }
 
-int runSelfTest(ref NoteStore store) @trusted
+private NoteStore openIsolatedAuditStore(string dirName) @trusted
+{
+    import std.file : exists, mkdirRecurse, rmdirRecurse;
+    import std.path : buildPath;
+    import std.process : environment;
+
+    version (Windows)
+    {
+        auto localApp = environment.get("LOCALAPPDATA", "");
+        auto root = buildPath(localApp.length ? localApp : dirName,
+            "AgentWorkspace", "temp", "scratch", "notorious-audit", dirName);
+    }
+    else
+    {
+        import std.file : tempDir;
+        auto root = buildPath(tempDir(), "notorious-audit", dirName);
+    }
+    if (exists(root))
+        rmdirRecurse(root);
+    mkdirRecurse(root);
+    NoteStore ns;
+    ns.rootDir = root;
+    ns.ensureSeed();
+    return ns;
+}
+
+int runSelfTest(ref NoteStore userStore) @trusted
 {
     writeln(appVersionLine(), " self-test");
+    auto store = openIsolatedAuditStore("selftest-notes");
     AppSession session;
     session.store = store;
     wireCatalog(session);
@@ -484,6 +682,119 @@ int runSelfTest(ref NoteStore store) @trusted
     return issueCount == 0 ? 0 : 1;
 }
 
+/// Render offscreen Win32 GDI PNG screenshots across themes & DPI scales for visual verification.
+int dumpVisualShots(ref NoteStore userStore, string outDir) @trusted
+{
+    import std.file : mkdirRecurse, exists, write;
+    import dew.screenshot : encodeRgbaToPng;
+
+    if (!exists(outDir))
+        mkdirRecurse(outDir);
+
+    auto store = openIsolatedAuditStore("shots-notes");
+    AppSession session;
+    session.store = store;
+    wireCatalog(session);
+
+    DuiApp app;
+    bindAllSession(app, session);
+    auto sp = &session;
+    auto ap = &app;
+
+    version (Windows)
+    {
+        import notorious.win32_host : GdiBackend, loadBundledFonts, installGdiTextMeasure, setGdiMeasureScale;
+        loadBundledFonts();
+        installGdiTextMeasure();
+        auto backend = new GdiBackend();
+        app.init((ref UiBuilder ui) @trusted { return buildRoot(*sp, *ap); }, backend);
+    }
+    else
+    {
+        setTextMeasure(&defaultTextMeasure);
+        app.init((ref UiBuilder ui) @trusted { return buildRoot(*sp, *ap); }, new SoftwareBackend(1180, 760));
+    }
+
+    void snapMain(string fname, Screen scr, bool dark, float scale, string overlayId = "",
+        float w = 1180f, float h = 760f)
+    {
+        session.screen = scr;
+        session.isDark = dark;
+        app.theme.reset(dark ? ThemeMode.dark : ThemeMode.light);
+        app.dew.contentScale = ScaleFactor(scale, scale);
+        version (Windows)
+            setGdiMeasureScale(app.dew.effectiveScale().x);
+        app.dew.resize(w, h);
+        app.overlays.close();
+        app.rebuild();
+        fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+        layoutTree(app.dew.ui.store, app.dew.root, w, h);
+        clampScrollAreas(app.dew.ui.store);
+        layoutTree(app.dew.ui.store, app.dew.root, w, h);
+        if (overlayId.length)
+            app.overlays.open(overlayId, w - 290f, 120f, 28, 28, 250, 270);
+        app.markLayoutValid();
+        version (Windows)
+            backend.clearColor = app.theme.current.colors.windowBackground;
+        app.frame(0);
+        version (Windows)
+        {
+            ubyte[] rgba;
+            uint pw, ph;
+            if (backend.captureRgba(rgba, pw, ph))
+            {
+                auto p = buildPath(outDir, fname);
+                write(p, encodeRgbaToPng(rgba, pw, ph));
+                writeln("shot: ", p, " (", pw, "x", ph, ")");
+            }
+        }
+    }
+
+    snapMain("notorious_workspace_light_100.png", Screen.workspace, false, 1.0f);
+    snapMain("notorious_workspace_dark_100.png", Screen.workspace, true, 1.0f);
+    snapMain("notorious_workspace_light_150.png", Screen.workspace, false, 1.5f);
+    snapMain("notorious_popover_dark_100.png", Screen.workspace, true, 1.0f, "copy-menu");
+    snapMain("notorious_color_picker_dark_100.png", Screen.workspace, true, 1.0f, "color-picker");
+    toggleChecklistConversion(session.editor);
+    snapMain("notorious_checklist_dark_100.png", Screen.workspace, true, 1.0f);
+    toggleChecklistConversion(session.editor);
+    snapMain("notorious_settings_light_100.png", Screen.settings, false, 1.0f);
+
+    version (Windows)
+    {
+        import notorious.win32_host : GdiBackend, setGdiMeasureScale;
+        StickySession stickySt;
+        initStickyFromDoc(stickySt, store, session.editor.doc);
+        stickySt.isDark = true;
+        DuiApp stickyApp;
+        stickyApp.theme.reset(ThemeMode.dark);
+        bindStickyStates(stickyApp, stickySt);
+        auto stp = &stickySt;
+        auto sap = &stickyApp;
+        auto sb = new GdiBackend();
+        stickyApp.init((ref UiBuilder ui) @trusted { return buildStickyRoot(*stp, *sap); }, sb);
+        stickyApp.theme.reset(ThemeMode.dark);
+        stickyApp.dew.contentScale = ScaleFactor(1.0f, 1.0f);
+        setGdiMeasureScale(1.0f);
+        stickyApp.dew.resize(360f, 380f);
+        stickyApp.rebuild();
+        fixIntrinsicSizes(stickyApp.dew.ui.store, stickyApp.dew.root);
+        layoutTree(stickyApp.dew.ui.store, stickyApp.dew.root, 360f, 380f);
+        stickyApp.markLayoutValid();
+        sb.clearColor = stickyApp.theme.current.colors.windowBackground;
+        stickyApp.frame(0);
+        ubyte[] srgba;
+        uint spw, sph;
+        if (sb.captureRgba(srgba, spw, sph))
+        {
+            auto p = buildPath(outDir, "notorious_sticky_dark_100.png");
+            write(p, encodeRgbaToPng(srgba, spw, sph));
+            writeln("shot: ", p, " (", spw, "x", sph, ")");
+        }
+    }
+    return 0;
+}
+
 version (NotoriousWindowed)
 {
     void runWindowedApp(ref NoteStore store, string initialOpenId = "") @trusted
@@ -500,6 +811,8 @@ version (NotoriousWindowed)
                 openEditor(session, initialOpenId);
 
             DuiApp app;
+            app.scrollbars.style = session.settings.scrollbarStyle == "macos"
+                ? ScrollbarStyle.macOsOverlay : ScrollbarStyle.proximityExpand;
             bindAllSession(app, session);
             auto sp = &session;
             auto ap = &app;
@@ -544,6 +857,11 @@ version (NotoriousWindowed)
                 }
             }
             win.onKeyPre = (KeyEvent ev) @safe {
+                if (ev.key == "Escape" && ap.overlays.isOpen())
+                {
+                    ap.overlays.close();
+                    return true;
+                }
                 if (sp.screen == Screen.workspace || sp.screen == Screen.editor)
                 {
                     if (ev.ctrl)
@@ -557,6 +875,8 @@ version (NotoriousWindowed)
                 return false;
             };
             win.onSystemTheme = (bool dark) @trusted {
+                if (sp.settings.hasThemeOverride)
+                    return;
                 sp.isDark = dark;
                 ap.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
                 ap.requestRebuild();
@@ -598,71 +918,18 @@ version (NotoriousWindowed)
             {
                 extern (C) void* glfwGetX11Display();
                 extern (C) ulong glfwGetX11Window(GLFWwindow*);
-                auto xDisp = glfwGetX11Display();
-                auto xWin = glfwGetX11Window(window);
-                if (xDisp is null || xWin == 0)
-                    return;
-                gpu.attachX11(xDisp, xWin, 0, winW, winH);
+                gpu.initForX11(glfwGetX11Display(), glfwGetX11Window(window), winW, winH);
             }
-            if (!gpu.attached)
-            {
-                stderr.writeln("Vello attach failed.");
-                return;
-            }
-            scope (exit)
-                gpu.shutdown();
-
             DuiApp app;
             bindAllSession(app, session);
             auto sp = &session;
             auto ap = &app;
             app.init((ref UiBuilder ui) @trusted { return buildRoot(*sp, *ap); }, gpu);
-
-            extern (C) void scaleThunk(void* win, float* sx, float* sy) nothrow @nogc
-            {
-                glfwGetWindowContentScale(cast(GLFWwindow*) win, sx, sy);
-            }
-            {
-                int fbW, fbH;
-                glfwGetFramebufferSize(window, &fbW, &fbH);
-                auto sc = contentScaleFromGlfw(cast(void*) window, cast(GlfwContentScaleFn) &scaleThunk);
-                app.dew.syncFromFramebuffer(fbW, fbH, sc);
-            }
-            fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
-            app.frame();
-
-            bool mouseWasDown;
             while (!glfwWindowShouldClose(window))
             {
-                glfwWaitEventsTimeout(0.05);
-                int fbW, fbH;
-                glfwGetFramebufferSize(window, &fbW, &fbH);
-                float sx, sy;
-                glfwGetWindowContentScale(window, &sx, &sy);
-                app.dew.syncFromFramebuffer(fbW, fbH, ScaleFactor(sx, sy));
-
-                double mx, my;
-                glfwGetCursorPos(window, &mx, &my);
-                const down = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-                if (down != mouseWasDown)
-                {
-                    PointerEvent ev;
-                    ev.x = cast(float) mx;
-                    ev.y = cast(float) my;
-                    ev.kind = PointerKind.Mouse;
-                    ev.phase = down ? PointerPhase.Down : PointerPhase.Up;
-                    ev.button = PointerButton.Left;
-                    ev.pressed = down;
-                    ev.primary = true;
-                    app.pointer(ev);
-                    app.requestRebuild();
-                }
-                mouseWasDown = down;
-                if (app.needsRebuild || app.theme.animating)
-                {
-                    fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
-                    app.frame();
-                }
+                glfwPollEvents();
+                app.frame();
+                gpu.present();
             }
         }
     }

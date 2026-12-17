@@ -5,8 +5,9 @@ copyright "Copyright © 2026, Desktop-Tooling contributors"
 license "BSL-1.0"
 version "0.3.1"
 
-dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="2b476f296a5a94851eeb3cb3acb31e46648413be"
-dependency "dew" repository="git+https://github.com/dlang-supplemental/dew.git" version="553aa0050efac56ec47256b44cb333659e03a7ee"
+dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="e292f6d86ddc9eac160e15be54e6f795ace1d31f"
+dependency "dew" repository="git+https://github.com/dlang-supplemental/dew.git" version="fc2e78af747babf05d5ed4f41d3d5a7b1a23fe0a"
+dependency "text-engine-d" repository="git+https://github.com/dlang-supplemental/text-engine-d.git" version="9ed6d1d316c2bb1f43f30478f1ae08a0ff135d21"
 dependency "app-essentials" repository="git+https://github.com/dev-centr/app-essentials.git" version="74c87cc6bc6b69d1dab90468a38bf70cbfab9563"
 dependency "tgc" version="~>0.2.0"
 
@@ -33,7 +34,7 @@ configuration "windowed-posix" {
 	versions "NotoriousWindowed" "NotoriousVello" "Tgc_default"
 	subConfiguration "dew" "gpu"
 	dependency "glfw-d" repository="git+https://github.com/dlang-supplemental/glfw-d.git" version="cf7dc46c606c816a0031f6775c07acb63e03f2bd"
-	dependency "vello-d" repository="git+https://github.com/dlang-supplemental/vello-d.git" version="8973eeaf8dff34c0c87d95f4704f061bb20bb3f7"
+	dependency "vello-d" repository="git+https://github.com/dlang-supplemental/vello-d.git" version="c1ecefdcc4b82d94f1c5bb56a3da8828fc503a08"
 	lflags "-L$VELLO_BRIDGE_DIR" platform="posix"
 	libs "vello_bridge" "pthread" "dl" "m" platform="posix"
 }

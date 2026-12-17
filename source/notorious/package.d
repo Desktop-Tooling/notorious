@@ -3,6 +3,7 @@ module notorious;
 public import notorious.versioninfo;
 public import notorious.console_attach;
 public import notorious.model;
+public import notorious.settings;
 public import notorious.store;
 public import notorious.markdown;
 public import notorious.html_export;

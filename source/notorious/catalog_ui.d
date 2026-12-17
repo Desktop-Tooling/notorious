@@ -1,12 +1,14 @@
-/// Left sidebar (folders/views) + responsive note/checklist catalog list.
+/// Left sidebar (scrollable folders/views + pinned footer) and notes/checklist catalog column.
 module notorious.catalog_ui;
 
-import std.format : format;
 import std.algorithm : filter, min;
 import std.array : array;
+import std.format : format;
 import std.string : strip;
 import dew;
 import dui;
+import dui.color_picker : ColorSwatchSquare, contrastTextFor, resolveStickyThemeColor;
+import dui.icons_lucide;
 import notorious.model;
 import notorious.store;
 import notorious.ui_kit;
@@ -38,11 +40,31 @@ struct CatalogState
     void delegate(string id) @safe onOpen;
     void delegate() @safe onNew;
     void delegate() @safe onNewChecklist;
+    void delegate() @safe onNewSticky;
     void delegate() @safe onAbout;
     void delegate() @safe onHelp;
     void delegate() @safe onSettings;
     void delegate() @safe onDump;
     void delegate() @safe onChanged;
+}
+
+private ClickHandler makeFolderClick(CatalogState* stp, string folderName) @safe
+{
+    return () @safe {
+        stp.filterMode = SidebarFilter.folder;
+        stp.activeFolder = folderName;
+        if (stp.onChanged !is null)
+            stp.onChanged();
+    };
+}
+
+private ClickHandler makeNoteOpenClick(CatalogState* stp, string id) @safe
+{
+    return () @safe {
+        stp.selectedId = id;
+        if (stp.onOpen !is null)
+            stp.onOpen(id);
+    };
 }
 
 NoteDoc[] filteredCatalogNotes(ref CatalogState st) @safe
@@ -63,96 +85,173 @@ NoteDoc[] filteredCatalogNotes(ref CatalogState st) @safe
     }
 }
 
-/// Left sidebar for TickTick-style folders & smart views (`All`, `Pinned`, `Checklists`, custom folders).
+/// Left sidebar: scrollable Smart Lists + Folders at top; Settings / Help / About pinned at bottom.
 Widget buildSidebarPane(ref CatalogState st, bool inSettings, bool inAbout, bool inHelp) @trusted
 {
+    auto stp = &st;
     auto folders = st.store !is null ? st.store.foldersList() : ["Inbox"];
-    Widget[] items;
-    items ~= Label("Notorious", LabelStyle.title3);
-    items ~= Label("Smart Lists", LabelStyle.caption);
+    Widget[] topItems;
+    topItems ~= Label("Smart Lists", LabelStyle.caption);
 
-    items ~= ClickRow(Label("All Notes", LabelStyle.body),
-        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.all, () @safe {
-        st.filterMode = SidebarFilter.all;
-        if (st.onChanged !is null)
-            st.onChanged();
-    });
-    items ~= ClickRow(Label("Pinned", LabelStyle.body),
-        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.pinned, () @safe {
-        st.filterMode = SidebarFilter.pinned;
-        if (st.onChanged !is null)
-            st.onChanged();
-    });
-    items ~= ClickRow(Label("Checklists", LabelStyle.body),
-        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.checklists, () @safe {
-        st.filterMode = SidebarFilter.checklists;
-        if (st.onChanged !is null)
-            st.onChanged();
-    });
+    topItems ~= ClickRow(
+        HStack(Icon(lucideFileText(), 14), Label("All Notes", LabelStyle.body)).spacing(8).alignItems(AlignItems.Center),
+        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.all,
+        () @safe {
+            stp.filterMode = SidebarFilter.all;
+            if (stp.onChanged !is null)
+                stp.onChanged();
+        });
+    topItems ~= ClickRow(
+        HStack(Icon(lucidePin(), 14), Label("Pinned", LabelStyle.body)).spacing(8).alignItems(AlignItems.Center),
+        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.pinned,
+        () @safe {
+            stp.filterMode = SidebarFilter.pinned;
+            if (stp.onChanged !is null)
+                stp.onChanged();
+        });
+    topItems ~= ClickRow(
+        HStack(Icon(lucideSquareCheck(), 14), Label("Checklists", LabelStyle.body)).spacing(8).alignItems(AlignItems.Center),
+        !inSettings && !inAbout && !inHelp && st.filterMode == SidebarFilter.checklists,
+        () @safe {
+            stp.filterMode = SidebarFilter.checklists;
+            if (stp.onChanged !is null)
+                stp.onChanged();
+        });
 
-    items ~= Separator();
-    items ~= Label("Folders", LabelStyle.caption);
+    topItems ~= Separator();
+    topItems ~= Label("Folders", LabelStyle.caption);
     foreach (f; folders)
     {
-        const fn = f;
         const active = !inSettings && !inAbout && !inHelp
-            && st.filterMode == SidebarFilter.folder && st.activeFolder == fn;
-        items ~= ClickRow(Label(fn, LabelStyle.body), active, () @safe {
-            st.filterMode = SidebarFilter.folder;
-            st.activeFolder = fn;
-            if (st.onChanged !is null)
-                st.onChanged();
-        });
+            && st.filterMode == SidebarFilter.folder && st.activeFolder == f;
+        topItems ~= ClickRow(Label(f, LabelStyle.body), active, makeFolderClick(stp, f));
     }
 
-    items ~= Separator();
-    items ~= ClickRow(Label("Settings & Updates", LabelStyle.secondary), inSettings, () @safe {
-        if (st.onSettings !is null)
-            st.onSettings();
-    });
-    items ~= ClickRow(Label("Help & Formats", LabelStyle.secondary), inHelp, () @safe {
-        if (st.onHelp !is null)
-            st.onHelp();
-    });
-    items ~= ClickRow(Label("About", LabelStyle.secondary), inAbout, () @safe {
-        if (st.onAbout !is null)
-            st.onAbout();
-    });
+    auto scrollSection = ScrollArea_("sidebar-folders",
+        VStack(topItems).spacing(3).padding(2).width(Length.percent(100)).alignItems(AlignItems.Stretch));
+
+    auto footer = VStack(
+        Separator(),
+        ClickRow(
+            HStack(Icon(lucideSettings(), 14), Label("Settings", LabelStyle.secondary)).spacing(8).alignItems(AlignItems.Center),
+            inSettings,
+            () @safe { if (stp.onSettings !is null) stp.onSettings(); }),
+        ClickRow(
+            HStack(Icon(lucideBookOpen(), 14), Label("Help & Formats", LabelStyle.secondary)).spacing(8).alignItems(AlignItems.Center),
+            inHelp,
+            () @safe { if (stp.onHelp !is null) stp.onHelp(); }),
+        ClickRow(
+            HStack(Icon(lucideInfo(), 14), Label("About", LabelStyle.secondary)).spacing(8).alignItems(AlignItems.Center),
+            inAbout,
+            () @safe { if (stp.onAbout !is null) stp.onAbout(); }),
+    ).spacing(2).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 
     return hintSurface(
-        VStack(items).spacing(4).padding(10).width(196).height(Length.percent(100)).alignItems(AlignItems.Stretch),
+        VStack(scrollSection, footer)
+            .spacing(6)
+            .padding(8)
+            .width(Length.percent(100))
+            .height(Length.percent(100))
+            .alignItems(AlignItems.Stretch),
         SurfaceRole.sidebar);
 }
 
-/// Middle catalog list/grid column (or standalone view when no workspace split is needed).
-Widget buildCatalog(ref CatalogState st) @trusted
+private Widget catalogCreateButton(const(char)[] label, const(IconGlyph)* icon, ClickHandler onClick, ButtonVariant variant) @trusted
 {
+    auto kids = [Icon(icon, 13).width(13).height(13), Label(label, LabelStyle.secondary)];
+    auto role = variant == ButtonVariant.accent ? SurfaceRole.badgeAccent : SurfaceRole.tabActive;
+    return hintSurface(
+        HStack(kids)
+            .spacing(4)
+            .paddingXY(8, 5)
+            .height(28)
+            .flexGrow(1)
+            .alignItems(AlignItems.Center)
+            .justifyContent(JustifyContent.Center)
+            .focusable(true)
+            .touchFriendly(true)
+            .cursor(CursorShape.Pointer)
+            .onClick(onClick),
+        role, variant != ButtonVariant.accent, 6f);
+}
+
+private static immutable IconGlyph iconRadioOn = IconGlyph("radio-on", 24f, [
+    IconLayer(IconColorSlot.accent, false, 2.0f, true, ColorRgba.init, [
+        IconPrim.circle(12f, 12f, 8.5f),
+    ]),
+    IconLayer(IconColorSlot.accent, true, 0f, true, ColorRgba.init, [
+        IconPrim.circle(12f, 12f, 4.2f),
+    ]),
+]);
+
+private static immutable IconGlyph iconRadioOff = IconGlyph("radio-off", 24f, [
+    IconLayer(IconColorSlot.muted, false, 1.8f, true, ColorRgba.init, [
+        IconPrim.circle(12f, 12f, 8.5f),
+    ]),
+]);
+
+private Widget viewModeRadioHalf(const(IconGlyph)* icon, const(char)[] label, bool selected, ClickHandler onClick) @safe
+{
+    return hintSurface(
+        HStack(
+            VectorIcon(selected ? &iconRadioOn : &iconRadioOff, 13),
+            Icon(icon, 13).width(13).height(13),
+            Label(label, selected ? LabelStyle.headline : LabelStyle.secondary)
+        )
+            .spacing(5)
+            .paddingXY(8, 4)
+            .height(24)
+            .flexGrow(1)
+            .alignItems(AlignItems.Center)
+            .justifyContent(JustifyContent.Center)
+            .focusable(true)
+            .touchFriendly(true)
+            .cursor(CursorShape.Pointer)
+            .onClick(onClick),
+        selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 4f);
+}
+
+/// Middle catalog list/grid column: consolidated + Note / + Checklist / + Sticky, search, fixed List/Grid toggle bar, and scrollable notes.
+Widget buildCatalog(ref CatalogState st, bool isDark = false) @trusted
+{
+    auto stp = &st;
     auto notes = filteredCatalogNotes(st);
     Widget[] rows;
+
+    // Consolidated creation row: equal-size compact buttons, '+' prefix, no "New" label
     rows ~= HStack(
-        StyledButton("+ Note", ButtonVariant.accent, () @safe {
-            if (st.onNew !is null)
-                st.onNew();
-        }),
-        StyledButton("+ Task", ButtonVariant.secondary, () @safe {
-            if (st.onNewChecklist !is null)
-                st.onNewChecklist();
-        }),
-        Spacer(),
-        StyledButton(st.viewMode.value == 0 ? "Grid" : "List", ButtonVariant.bordered, () @safe {
-            st.viewMode = st.viewMode.value == 0 ? 1 : 0;
-        }),
-    ).spacing(4).alignItems(AlignItems.Center).width(Length.percent(100));
+        catalogCreateButton("+ Note", lucideFileText(), () @safe {
+            if (stp.onNew !is null)
+                stp.onNew();
+        }, ButtonVariant.secondary),
+        catalogCreateButton("+ Checklist", lucideSquareCheck(), () @safe {
+            if (stp.onNewChecklist !is null)
+                stp.onNewChecklist();
+        }, ButtonVariant.secondary),
+        catalogCreateButton("+ Sticky", lucideStickyNote(), () @safe {
+            if (stp.onNewSticky !is null)
+                stp.onNewSticky();
+        }, ButtonVariant.secondary),
+    ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100));
 
     rows ~= FieldBox(st.search, "Search notes & checklists…", 32);
+
+    // Fixed-width thin List / Grid toggle bar right under search (does not jump width on toggle)
+    rows ~= hintSurface(
+        HStack(
+            viewModeRadioHalf(lucideList(), "List", st.viewMode.value == 0, () @safe { stp.viewMode = 0; }),
+            Separator(true),
+            viewModeRadioHalf(lucideLayoutGrid(), "Grid", st.viewMode.value == 1, () @safe { stp.viewMode = 1; }),
+        ).spacing(0).padding(2).height(28).width(Length.percent(100)).alignItems(AlignItems.Center),
+        SurfaceRole.muted, true, 6f);
 
     if (st.viewMode.value == 0)
     {
         Widget[] listKids;
         foreach (n; notes)
         {
-            const id = n.id;
-            const sel = id == st.selectedId;
+            const sel = n.id == st.selectedId;
+            const dotColor = resolveStickyThemeColor(n.background, isDark);
             string metaLine = n.folder.length ? n.folder : "Inbox";
             if (n.pinned)
                 metaLine = "Pinned · " ~ metaLine;
@@ -161,16 +260,15 @@ Widget buildCatalog(ref CatalogState st) @trusted
             else if (n.mode == NoteMode.canvas)
                 metaLine ~= " · Canvas";
 
-            auto card = VStack(
-                Label(n.title.length ? n.title : "Untitled", LabelStyle.headline),
-                Label(metaLine, LabelStyle.caption),
-            ).spacing(2).alignItems(AlignItems.Stretch).width(Length.percent(100));
+            auto card = HStack(
+                ColorSwatchSquare(dotColor, 10f, false, null, 3f),
+                VStack(
+                    Label(n.title.length ? n.title : "Untitled", LabelStyle.headline),
+                    Label(metaLine, LabelStyle.caption),
+                ).spacing(2).flexGrow(1).alignItems(AlignItems.Stretch)
+            ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
 
-            listKids ~= ClickRow(card, sel, () @safe {
-                st.selectedId = id;
-                if (st.onOpen !is null)
-                    st.onOpen(id);
-            });
+            listKids ~= ClickRow(card, sel, makeNoteOpenClick(stp, n.id));
         }
         if (!listKids.length)
             listKids ~= Label("No notes in this view.", LabelStyle.secondary);
@@ -182,27 +280,26 @@ Widget buildCatalog(ref CatalogState st) @trusted
         Widget[] pair;
         foreach (n; notes)
         {
-            const id = n.id;
             auto title = n.title.length ? n.title : "Untitled";
             string sub = n.isChecklist
                 ? format("%s/%s tasks", checklistDoneCount(n), n.checklist.length)
                 : cast(string) n.mode;
+            const tileBg = resolveStickyThemeColor(n.background, isDark);
+            const ink = contrastTextFor(tileBg);
             auto tile = Container(
                 VStack(
-                    Label(title, LabelStyle.headline),
-                    Label(sub, LabelStyle.caption),
+                    Text(title).fontSize(13).bold().color(ink),
+                    Text(sub).fontSize(11).color(ink),
                 ).spacing(4).alignItems(AlignItems.Stretch)
             )
-                .background(n.background)
+                .background(tileBg)
                 .padding(10)
                 .flexGrow(1)
                 .height(84)
+                .clipContent(true)
                 .focusable()
-                .onClick(() @safe {
-                    st.selectedId = id;
-                    if (st.onOpen !is null)
-                        st.onOpen(id);
-                });
+                .cursor(CursorShape.Pointer)
+                .onClick(makeNoteOpenClick(stp, n.id));
             pair ~= tile;
             if (pair.length == 2)
             {
@@ -211,7 +308,7 @@ Widget buildCatalog(ref CatalogState st) @trusted
             }
         }
         if (pair.length)
-            gridRows ~= HStack(pair).spacing(8).width(Length.percent(100));
+            gridRows ~= HStack(pair[0], Spacer().flexGrow(1)).spacing(8).width(Length.percent(100));
         if (!gridRows.length)
             gridRows ~= Label("No notes match the filter.", LabelStyle.secondary);
         rows ~= ScrollArea_("catalog-grid", LongCol(gridRows, 8));
