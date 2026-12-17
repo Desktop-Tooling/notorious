@@ -1,5 +1,11 @@
 = changelog
 
+== 2026-12-16 — Classic/Grid/Table sticky views, PieceTable + Lucide WYSIWYG & singleton mode (0.4.0)
+
+* Added centered 3-way **Classic | Grid | Table** workspace mode slider-throggle (`ModeThroggle`) with tactile Grid preview cards, bottom snippet fade-out gradients, and draggable overlapping Z-ordered Table cards (`Tidy Grid`, `Cascade`, `Reset View`, persisted `tableX`/`tableY`/`tableZ`).
+* Upgraded the editor engine with `text-engine-d` (`PieceTable` + incremental AST pruning + `TextEditState`), Lucide WYSIWYG formatting toolbar, compound `FontSizeControl`, `SegmentedButtonGroup`, `ModeToggleSlider`, `ColorPickerTrigger`, `SplitButton` source copy/inspector, `SplitPane` dividers, bundled Google Sans fonts, rebuilt transparent `.ico`, and dark-mode contrast fixes.
+* Enforced Win32 single-instance activation (`acquireNotoriousSingleInstance`) with tray restore and `notorious open <id>` forwarding.
+
 == 2026-12-16 — Agent-drivable CLI + Skill (`--json` CRUD, checklists & sticky launch) (0.3.1)
 
 * Added full agent-drivable FreeCLI commands in `notorious.exe` (`list`, `get`, `search`, `create`, `update`, `delete`, `checklist add|toggle|remove|to-checklist|to-note`, `folders`, `open`, `help`) with `--json` structured output and `--body -` stdin support.

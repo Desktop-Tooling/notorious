@@ -50,6 +50,7 @@ jobs:
             ./notorious.exe --self-test
             cp notorious.exe "out/${{ matrix.triplet }}/notorious.exe"
             cp assets/icons/notorious.ico "out/${{ matrix.triplet }}/notorious.ico"
+            cp assets/fonts/GoogleSans.ttf assets/fonts/GoogleSans-Italic.ttf assets/fonts/OFL.txt "out/${{ matrix.triplet }}/"
           else
             dub build -c application --compiler=ldc2 --build=release
             ./notorious --headless
