@@ -9,6 +9,7 @@ import dew;
 import dui;
 import dui.anim;
 import dui.color_picker : ColorSwatchSquare, contrastTextFor, resolveStickyThemeColor;
+import dui.context_menu : ContextMenuItem, DropdownButton, showContextMenu;
 import dui.icons_lucide;
 import dui.segmented_group : CompoundModeToggle, CompoundToggleStyle, SegmentItem;
 import notorious.model;
@@ -42,9 +43,17 @@ struct CatalogState
     size_t[string] prevListIndex;
     string prevListContext;
     void delegate(string id) @safe onOpen;
+    void delegate(string id) @safe onDuplicate;
+    void delegate(string id) @safe onTogglePin;
+    void delegate(string id) @safe onPopOutSticky;
+    void delegate(string id) @safe onDeleteNote;
+    void delegate(string id) @safe onConvertChecklist;
     void delegate() @safe onNew;
     void delegate() @safe onNewChecklist;
     void delegate() @safe onNewSticky;
+    void delegate(string folderName, bool asChecklist) @safe onNewInFolder;
+    void delegate(float ax, float ay, float aw, float ah) @safe onOpenNewMenu;
+    float newBtnX = 0f, newBtnY = 0f, newBtnW = 0f, newBtnH = 0f;
     void delegate() @safe onAbout;
     void delegate() @safe onHelp;
     void delegate() @safe onSettings;
@@ -69,6 +78,59 @@ private ClickHandler makeNoteOpenClick(CatalogState* stp, string id) @safe
         if (stp.onOpen !is null)
             stp.onOpen(id);
     };
+}
+
+ContextMenuItem[] noteContextMenuItems(CatalogState* stp, const ref NoteDoc doc) @safe
+{
+    const id = doc.id;
+    const pinned = doc.pinned;
+    const isChk = doc.isChecklist;
+    return [
+        ContextMenuItem("Open Note", lucideFileText(), "", () @safe {
+            stp.selectedId = id;
+            if (stp.onOpen !is null)
+                stp.onOpen(id);
+        }),
+        ContextMenuItem("Pop Out as Sticky", lucideStickyNote(), "", () @safe {
+            if (stp.onPopOutSticky !is null)
+                stp.onPopOutSticky(id);
+        }),
+        ContextMenuItem(pinned ? "Unpin" : "Pin to Top", pinned ? lucidePinOff() : lucidePin(), "", () @safe {
+            if (stp.onTogglePin !is null)
+                stp.onTogglePin(id);
+        }),
+        ContextMenuItem(isChk ? "Convert to Note" : "Convert to Checklist", lucideSquareCheck(), "", () @safe {
+            if (stp.onConvertChecklist !is null)
+                stp.onConvertChecklist(id);
+        }),
+        ContextMenuItem("Duplicate", lucideCopy(), "", () @safe {
+            if (stp.onDuplicate !is null)
+                stp.onDuplicate(id);
+        }),
+        ContextMenuItem.divider(),
+        ContextMenuItem("Delete Note", lucideTrash(), "", () @safe {
+            if (stp.onDeleteNote !is null)
+                stp.onDeleteNote(id);
+        }, false, true),
+    ];
+}
+
+ContextMenuItem[] newNoteContextMenuItems(CatalogState* stp) @safe
+{
+    return [
+        ContextMenuItem("Note", lucideFileText(), "", () @safe {
+            if (stp.onNew !is null)
+                stp.onNew();
+        }),
+        ContextMenuItem("Checklist", lucideSquareCheck(), "", () @safe {
+            if (stp.onNewChecklist !is null)
+                stp.onNewChecklist();
+        }),
+        ContextMenuItem("Sticky Note", lucideStickyNote(), "", () @safe {
+            if (stp.onNewSticky !is null)
+                stp.onNewSticky();
+        }),
+    ];
 }
 
 NoteDoc[] filteredCatalogNotes(ref CatalogState st) @safe
@@ -126,9 +188,22 @@ Widget buildSidebarPane(ref CatalogState st, bool inSettings, bool inAbout, bool
     topItems ~= Label("Folders", LabelStyle.caption);
     foreach (f; folders)
     {
+        const folderName = f;
         const active = !inSettings && !inAbout && !inHelp
             && st.filterMode == SidebarFilter.folder && st.activeFolder == f;
-        topItems ~= ClickRow(Label(f, LabelStyle.body), active, makeFolderClick(stp, f));
+        topItems ~= ClickRow(Label(f, LabelStyle.body), active, makeFolderClick(stp, f))
+            .onContextMenu((float x, float y) @safe {
+                showContextMenu(x, y, [
+                    ContextMenuItem("New Note in " ~ folderName, lucideFileText(), "", () @safe {
+                        if (stp.onNewInFolder !is null)
+                            stp.onNewInFolder(folderName, false);
+                    }),
+                    ContextMenuItem("New Checklist in " ~ folderName, lucideSquareCheck(), "", () @safe {
+                        if (stp.onNewInFolder !is null)
+                            stp.onNewInFolder(folderName, true);
+                    }),
+                ]);
+            });
     }
 
     auto scrollSection = ScrollArea_("sidebar-folders",
@@ -160,46 +235,29 @@ Widget buildSidebarPane(ref CatalogState st, bool inSettings, bool inAbout, bool
         SurfaceRole.sidebar);
 }
 
-private Widget catalogCreateButton(const(char)[] label, const(IconGlyph)* icon, ClickHandler onClick, ButtonVariant variant) @trusted
-{
-    auto kids = [Icon(icon, 13).width(13).height(13), Label(label, LabelStyle.secondary)];
-    auto role = variant == ButtonVariant.accent ? SurfaceRole.badgeAccent : SurfaceRole.tabActive;
-    return hintSurface(
-        HStack(kids)
-            .spacing(4)
-            .paddingXY(8, 5)
-            .height(28)
-            .flexGrow(1)
-            .alignItems(AlignItems.Center)
-            .justifyContent(JustifyContent.Center)
-            .focusable(true)
-            .touchFriendly(true)
-            .cursor(CursorShape.Pointer)
-            .onClick(onClick),
-        role, variant != ButtonVariant.accent, 6f);
-}
-
-/// Middle catalog list/grid column: consolidated + Note / + Checklist / + Sticky, search, fixed List/Grid toggle bar, and scrollable notes.
+/// Middle catalog list/grid column: single + New dropdown button, search, List/Grid toggle bar, and scrollable notes.
 Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry* anims = null) @trusted
 {
     auto stp = &st;
     auto notes = filteredCatalogNotes(st);
     Widget[] rows;
 
-    // Consolidated creation row: equal-size compact buttons, '+' prefix, no "New" label
     rows ~= HStack(
-        catalogCreateButton("+ Note", lucideFileText(), () @safe {
-            if (stp.onNew !is null)
-                stp.onNew();
-        }, ButtonVariant.secondary),
-        catalogCreateButton("+ Checklist", lucideSquareCheck(), () @safe {
-            if (stp.onNewChecklist !is null)
-                stp.onNewChecklist();
-        }, ButtonVariant.secondary),
-        catalogCreateButton("+ Sticky", lucideStickyNote(), () @safe {
-            if (stp.onNewSticky !is null)
-                stp.onNewSticky();
-        }, ButtonVariant.secondary),
+        DropdownButton(
+            lucidePlus(),
+            "New",
+            () @safe {
+                if (stp.onOpenNewMenu !is null)
+                    stp.onOpenNewMenu(stp.newBtnX, stp.newBtnY, stp.newBtnW, stp.newBtnH);
+            },
+            ButtonVariant.accent,
+            (float x, float y, float w, float h) @safe {
+                stp.newBtnX = x;
+                stp.newBtnY = y;
+                stp.newBtnW = w;
+                stp.newBtnH = h;
+            }),
+        Spacer(),
     ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100));
 
     rows ~= FieldBox(st.search, "Search notes & checklists…", 32);
@@ -265,7 +323,12 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
                 ).spacing(2).flexGrow(1).alignItems(AlignItems.Stretch)
             ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
 
-            auto rowW = ClickRow(card, sel, makeNoteOpenClick(stp, n.id));
+            const docSnap = n;
+            auto rowW = ClickRow(card, sel, makeNoteOpenClick(stp, n.id))
+                .onContextMenu((float x, float y) @safe {
+                    stp.selectedId = docSnap.id;
+                    showContextMenu(x, y, noteContextMenuItems(stp, docSnap));
+                });
             if (anims !is null)
             {
                 const float offsetY = anims.get("cat-sort:" ~ n.id, 0.0f);
@@ -282,7 +345,10 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
 
         if (!listKids.length)
             listKids ~= Label("No notes in this view.", LabelStyle.secondary);
-        rows ~= ScrollArea_("catalog-list", LongCol(listKids, 4));
+        rows ~= ScrollArea_("catalog-list", LongCol(listKids, 4))
+            .onContextMenu((float x, float y) @safe {
+                showContextMenu(x, y, newNoteContextMenuItems(stp));
+            });
     }
     else
     {
@@ -297,6 +363,7 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
                 : cast(string) n.mode;
             const tileBg = resolveStickyThemeColor(n.background, isDark);
             const ink = contrastTextFor(tileBg);
+            const docSnap = n;
             auto tile = Container(
                 VStack(
                     Text(title).fontSize(13).bold().color(ink),
@@ -310,7 +377,11 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
                 .clipContent(true)
                 .focusable()
                 .cursor(CursorShape.Pointer)
-                .onClick(makeNoteOpenClick(stp, n.id));
+                .onClick(makeNoteOpenClick(stp, n.id))
+                .onContextMenu((float x, float y) @safe {
+                    stp.selectedId = docSnap.id;
+                    showContextMenu(x, y, noteContextMenuItems(stp, docSnap));
+                });
             pair ~= tile;
             if (pair.length == 2)
             {
@@ -322,7 +393,10 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
             gridRows ~= HStack(pair[0], Spacer().flexGrow(1)).spacing(8).width(Length.percent(100));
         if (!gridRows.length)
             gridRows ~= Label("No notes match the filter.", LabelStyle.secondary);
-        rows ~= ScrollArea_("catalog-grid", LongCol(gridRows, 8));
+        rows ~= ScrollArea_("catalog-grid", LongCol(gridRows, 8))
+            .onContextMenu((float x, float y) @safe {
+                showContextMenu(x, y, newNoteContextMenuItems(stp));
+            });
     }
 
     return VStack(rows)
@@ -330,5 +404,8 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry*
         .padding(10)
         .width(Length.percent(100))
         .height(Length.percent(100))
-        .alignItems(AlignItems.Stretch);
+        .alignItems(AlignItems.Stretch)
+        .onContextMenu((float x, float y) @safe {
+            showContextMenu(x, y, newNoteContextMenuItems(stp));
+        });
 }

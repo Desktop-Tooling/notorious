@@ -1,5 +1,12 @@
 = changelog
 
+== 2026-12-18 — ClearType I-beam fix, segmented undo/redo, right-click menus & `+ New` dropdown (0.6.0)
+
+* Fixed typing I-beam / caret progressive misalignment by measuring Win32 ClearType GDI text against a 32-bpp DIB with `GetTextExtentExPointW`, caching raw physical pixel advances divided by live scale, removing synthetic width offsets, and using `floor(x + 0.5f)` baseline rounding.
+* Implemented segmented typing undo/redo (`EditorUndoSnapshot` + `TextUndoHistory` coalescing, isolated per-note stacks, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` routing, and deep-cloned `NoteDoc` snapshots).
+* Added full themed right-click (`WM_RBUTTONUP` / `Shift+F10` / Apps key) context menus across catalog rows/tiles, grid/table boards, editor body, checklist items, canvas blocks/shapes, sidebar folders, and sticky note windows.
+* Consolidated the cramped `+ Note` / `+ Checklist` / `+ Sticky` creation buttons into a single `+ New` `DropdownButton` with guaranteed minimum button width (`dew` `0.1.16`, `dui` `0.1.15`).
+
 == 2026-12-18 — Min/max caption buttons, Close red hover fix, Classic list sort animation & Settings polish (0.5.3)
 
 * Restored Minimize and Maximize/Restore caption buttons to the main window title bar alongside Hide/Close, and fixed the Close (`X`) button red hover fade + `WM_MOUSELEAVE` hover clearing (`dui` `0.1.13`).

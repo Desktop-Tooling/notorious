@@ -1,7 +1,7 @@
 /// Note + interactive Checklist + Canvas studio editor with PieceTable, Lucide toolbar, and popovers.
 module notorious.editor_ui;
 
-import std.algorithm : clamp;
+import std.algorithm : clamp, min;
 import std.conv : to;
 import std.format : format;
 import std.string : strip;
@@ -10,12 +10,14 @@ import dew;
 import dui;
 import dui.anim;
 import dui.color_picker;
+import dui.context_menu : ContextMenuItem, showContextMenu, standardTextContextMenuItems;
 import dui.font_size_picker;
 import dui.icons_lucide;
 import dui.mode_toggle;
 import dui.overlay;
 import dui.segmented_group;
 import dui.split_button;
+import dui.text_edit : TextEditKind, TextEditState, textEditStateFor;
 import text_engine;
 import notorious.model;
 import notorious.store;
@@ -25,17 +27,34 @@ import notorious.formats;
 import notorious.copy_as;
 import notorious.ui_kit;
 
+struct EditorUndoSnapshot
+{
+    NoteDoc doc;
+    size_t bodyCaret;
+    size_t bodyAnchor;
+    size_t titleCaret;
+    size_t titleAnchor;
+    size_t folderCaret;
+    size_t folderAnchor;
+    size_t activeCanvasIdx = size_t.max;
+    size_t canvasCaret;
+    size_t canvasAnchor;
+}
+
 struct EditorState
 {
     NoteStore* store;
     NoteDoc doc;
-    UndoStack!NoteDoc undo;
+    UndoStack!EditorUndoSnapshot undo;
     CopyAsState copyAs;
     PieceTable pieceTable;
     IncrementalAstCache astCache;
     size_t astNodeCount;
     TextEditState bodyEditState;
     TextEditState canvasBlockEditState;
+    TextEditState titleEditState;
+    TextEditState folderEditState;
+    string lastEditField;
     ColorPickerState colorPicker;
     FontSizePickerState fontSizePicker;
 
@@ -60,10 +79,16 @@ struct EditorState
 
 private void ensureEditorHelpers(ref EditorState st) @trusted
 {
+    if (st.undo.limit < 256)
+        st.undo.limit = 256;
     if (st.bodyEditState is null)
         st.bodyEditState = textEditStateFor("notorious-body", st.bodyText.value.length);
     if (st.canvasBlockEditState is null)
         st.canvasBlockEditState = textEditStateFor("notorious-canvas-block", st.activeCanvasTextVal.value.length);
+    if (st.titleEditState is null)
+        st.titleEditState = textEditStateFor("editor-title", st.title.value.length);
+    if (st.folderEditState is null)
+        st.folderEditState = textEditStateFor("editor-folder", st.folder.value.length);
     if (st.colorPicker is null)
         st.colorPicker = new ColorPickerState();
     if (st.fontSizePicker is null)
@@ -72,11 +97,92 @@ private void ensureEditorHelpers(ref EditorState st) @trusted
         st.pieceTable = new PieceTable(st.bodyText.value);
     if (st.astCache is null)
         st.astCache = new IncrementalAstCache();
+    wireEditorUndoHooks(st);
+}
+
+private void hookEditorFieldUndo(EditorState* stp, TextEditState es, string fieldName) @trusted
+{
+    if (es is null)
+        return;
+    es.onBeforeEdit = (string beforeText, size_t beforeCaret, size_t beforeAnchor,
+        TextEditKind kind, bool startsNewBoundary) @trusted {
+        if (!startsNewBoundary && stp.lastEditField == fieldName && stp.undo.canUndo())
+            return;
+        auto snap = captureEditorSnapshot(*stp);
+        if (fieldName == "body")
+        {
+            snap.doc.bodyText = beforeText;
+            snap.bodyCaret = beforeCaret;
+            snap.bodyAnchor = beforeAnchor;
+        }
+        else if (fieldName == "title")
+        {
+            snap.doc.title = beforeText;
+            snap.titleCaret = beforeCaret;
+            snap.titleAnchor = beforeAnchor;
+        }
+        else if (fieldName == "folder")
+        {
+            snap.doc.folder = beforeText;
+            snap.folderCaret = beforeCaret;
+            snap.folderAnchor = beforeAnchor;
+        }
+        else if (fieldName == "canvas" && stp.activeCanvasTextIdx < snap.doc.canvasTexts.length)
+        {
+            snap.doc.canvasTexts[stp.activeCanvasTextIdx].text = beforeText;
+            snap.activeCanvasIdx = stp.activeCanvasTextIdx;
+            snap.canvasCaret = beforeCaret;
+            snap.canvasAnchor = beforeAnchor;
+        }
+        stp.undo.push(snap);
+        stp.lastEditField = fieldName;
+        stp.dirty = true;
+    };
+    es.onExternalUndoRedo = (bool isRedo) @trusted {
+        return isRedo ? doRedo(*stp) : doUndo(*stp);
+    };
+}
+
+void wireEditorUndoHooks(ref EditorState st) @trusted
+{
+    auto stp = &st;
+    hookEditorFieldUndo(stp, st.bodyEditState, "body");
+    hookEditorFieldUndo(stp, st.titleEditState, "title");
+    hookEditorFieldUndo(stp, st.folderEditState, "folder");
+    hookEditorFieldUndo(stp, st.canvasBlockEditState, "canvas");
+}
+
+void flushEditorUndoBoundaries(ref EditorState st) @safe nothrow
+{
+    if (st.bodyEditState !is null)
+        st.bodyEditState.flushUndoBoundary();
+    if (st.titleEditState !is null)
+        st.titleEditState.flushUndoBoundary();
+    if (st.folderEditState !is null)
+        st.folderEditState.flushUndoBoundary();
+    if (st.canvasBlockEditState !is null)
+        st.canvasBlockEditState.flushUndoBoundary();
+    st.lastEditField = "";
+}
+
+void resetEditorUndo(ref EditorState st) @safe nothrow
+{
+    st.undo.clear();
+    st.lastEditField = "";
+    if (st.bodyEditState !is null)
+        st.bodyEditState.resetForExternalValue(st.bodyText.value);
+    if (st.titleEditState !is null)
+        st.titleEditState.resetForExternalValue(st.title.value);
+    if (st.folderEditState !is null)
+        st.folderEditState.resetForExternalValue(st.folder.value);
+    if (st.canvasBlockEditState !is null)
+        st.canvasBlockEditState.resetForExternalValue(st.activeCanvasTextVal.value);
 }
 
 void selectCanvasTextBlock(ref EditorState st, size_t idx) @trusted
 {
     ensureEditorHelpers(st);
+    flushEditorUndoBoundaries(st);
     if (st.activeCanvasTextIdx < st.doc.canvasTexts.length)
     {
         if (st.doc.canvasTexts[st.activeCanvasTextIdx].text != st.activeCanvasTextVal.value)
@@ -108,6 +214,10 @@ void syncFromDoc(ref EditorState st) @trusted
     st.bodyText = st.doc.bodyText;
     st.pieceTable = new PieceTable(st.doc.bodyText);
     st.bodyEditState.setCaret(st.doc.bodyText.length, false, st.doc.bodyText);
+    if (st.titleEditState !is null)
+        st.titleEditState.setCaret(st.title.value.length, false, st.title.value);
+    if (st.folderEditState !is null)
+        st.folderEditState.setCaret(st.folder.value.length, false, st.folder.value);
     if (st.doc.mode == NoteMode.canvas && st.doc.canvasTexts.length)
     {
         st.activeCanvasTextIdx = 0;
@@ -201,18 +311,87 @@ void syncToDoc(ref EditorState st) @trusted
     }
 }
 
-void pushUndo(ref EditorState st) @trusted
+private EditorUndoSnapshot captureEditorSnapshot(ref EditorState st) @trusted
 {
     syncToDoc(st);
-    st.undo.push(st.doc);
+    EditorUndoSnapshot snap;
+    snap.doc = cloneNoteDoc(st.doc);
+    if (st.bodyEditState !is null)
+    {
+        snap.bodyCaret = min(st.bodyEditState.caret, st.bodyText.value.length);
+        snap.bodyAnchor = min(st.bodyEditState.anchor, st.bodyText.value.length);
+    }
+    if (st.titleEditState !is null)
+    {
+        snap.titleCaret = min(st.titleEditState.caret, st.title.value.length);
+        snap.titleAnchor = min(st.titleEditState.anchor, st.title.value.length);
+    }
+    if (st.folderEditState !is null)
+    {
+        snap.folderCaret = min(st.folderEditState.caret, st.folder.value.length);
+        snap.folderAnchor = min(st.folderEditState.anchor, st.folder.value.length);
+    }
+    snap.activeCanvasIdx = st.activeCanvasTextIdx;
+    if (st.canvasBlockEditState !is null)
+    {
+        snap.canvasCaret = min(st.canvasBlockEditState.caret, st.activeCanvasTextVal.value.length);
+        snap.canvasAnchor = min(st.canvasBlockEditState.anchor, st.activeCanvasTextVal.value.length);
+    }
+    return snap;
+}
+
+private void applyEditorSnapshot(ref EditorState st, const ref EditorUndoSnapshot snap) @trusted
+{
+    st.doc = cloneNoteDoc(snap.doc);
+    syncFromDoc(st);
+    if (st.bodyEditState !is null)
+    {
+        const len = st.bodyText.value.length;
+        st.bodyEditState.anchor = min(snap.bodyAnchor, len);
+        st.bodyEditState.caret = min(snap.bodyCaret, len);
+        st.bodyEditState.touchBlink();
+    }
+    if (st.titleEditState !is null)
+    {
+        const len = st.title.value.length;
+        st.titleEditState.anchor = min(snap.titleAnchor, len);
+        st.titleEditState.caret = min(snap.titleCaret, len);
+        st.titleEditState.touchBlink();
+    }
+    if (st.folderEditState !is null)
+    {
+        const len = st.folder.value.length;
+        st.folderEditState.anchor = min(snap.folderAnchor, len);
+        st.folderEditState.caret = min(snap.folderCaret, len);
+        st.folderEditState.touchBlink();
+    }
+    if (st.doc.mode == NoteMode.canvas && snap.activeCanvasIdx < st.doc.canvasTexts.length)
+    {
+        st.activeCanvasTextIdx = snap.activeCanvasIdx;
+        st.activeCanvasTextVal = st.doc.canvasTexts[snap.activeCanvasIdx].text;
+        if (st.canvasBlockEditState !is null)
+        {
+            const len = st.activeCanvasTextVal.value.length;
+            st.canvasBlockEditState.anchor = min(snap.canvasAnchor, len);
+            st.canvasBlockEditState.caret = min(snap.canvasCaret, len);
+            st.canvasBlockEditState.touchBlink();
+        }
+    }
+    flushEditorUndoBoundaries(st);
+}
+
+void pushUndo(ref EditorState st) @trusted
+{
+    st.undo.push(captureEditorSnapshot(st));
+    flushEditorUndoBoundaries(st);
 }
 
 bool doUndo(ref EditorState st) @trusted
 {
-    syncToDoc(st);
-    if (!st.undo.popUndo(st.doc))
+    auto cur = captureEditorSnapshot(st);
+    if (!st.undo.popUndo(cur))
         return false;
-    syncFromDoc(st);
+    applyEditorSnapshot(st, cur);
     st.dirty = true;
     st.status = "Undid last change";
     return true;
@@ -220,10 +399,10 @@ bool doUndo(ref EditorState st) @trusted
 
 bool doRedo(ref EditorState st) @trusted
 {
-    syncToDoc(st);
-    if (!st.undo.popRedo(st.doc))
+    auto cur = captureEditorSnapshot(st);
+    if (!st.undo.popRedo(cur))
         return false;
-    syncFromDoc(st);
+    applyEditorSnapshot(st, cur);
     st.dirty = true;
     st.status = "Redid change";
     return true;
@@ -488,8 +667,8 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
 
     // Row 1: Title | Folder | Ghost Pin | Save | Undo | Redo
     kids ~= HStack(
-        VStack(FieldBox(st.title, "Note title…", 34, null, null, "editor-title")).flexGrow(1),
-        VStack(FieldBox(st.folder, "Folder", 34, null, null, "editor-folder")).width(116),
+        VStack(FieldBox(st.title, "Note title…", 34, null, st.titleEditState, "editor-title")).flexGrow(1),
+        VStack(FieldBox(st.folder, "Folder", 34, null, st.folderEditState, "editor-folder")).width(116),
         GhostIconButton(st.doc.pinned ? lucidePin() : lucidePinOff(), () @trusted {
             stp.doc.pinned = !stp.doc.pinned;
             stp.dirty = true;
@@ -637,12 +816,45 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         Widget[] chkRows;
         foreach (i, item; st.doc.checklist)
         {
+            const idx = i;
+            const total = st.doc.checklist.length;
+            const isDone = item.done;
             chkRows ~= HStack(
                 CheckBox(item.text.length ? item.text : "(empty task)", item.done)
                     .flexGrow(1)
                     .onClick(makeToggleChecklistClick(stp, i)),
                 GhostIconButton(lucideTrash(), makeRemoveChecklistClick(stp, i), false, 26, 13),
-            ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100));
+            ).spacing(6).alignItems(AlignItems.Center).width(Length.percent(100))
+                .onContextMenu((float x, float y) @trusted {
+                    ContextMenuItem[] items = [
+                        ContextMenuItem(isDone ? "Mark Undone" : "Mark Done", lucideSquareCheck(), "",
+                            () @trusted { toggleChecklistItem(*stp, idx); }),
+                        ContextMenuItem("Move Up", null, "", () @trusted {
+                            if (idx == 0 || idx >= stp.doc.checklist.length)
+                                return;
+                            pushUndo(*stp);
+                            auto tmp = stp.doc.checklist[idx - 1];
+                            stp.doc.checklist[idx - 1] = stp.doc.checklist[idx];
+                            stp.doc.checklist[idx] = tmp;
+                            stp.dirty = true;
+                            saveNote(*stp);
+                        }, idx == 0),
+                        ContextMenuItem("Move Down", null, "", () @trusted {
+                            if (idx + 1 >= stp.doc.checklist.length)
+                                return;
+                            pushUndo(*stp);
+                            auto tmp = stp.doc.checklist[idx + 1];
+                            stp.doc.checklist[idx + 1] = stp.doc.checklist[idx];
+                            stp.doc.checklist[idx] = tmp;
+                            stp.dirty = true;
+                            saveNote(*stp);
+                        }, idx + 1 >= total),
+                        ContextMenuItem.divider(),
+                        ContextMenuItem("Delete Item", lucideTrash(), "",
+                            () @trusted { removeChecklistItem(*stp, idx); }, false, true),
+                    ];
+                    showContextMenu(x, y, items);
+                });
         }
         auto addBar = HStack(
             VStack(FieldBox(st.newChecklistText, "Add checklist item (Enter)…", 34,
@@ -668,7 +880,25 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
             .fontSize(cast(float) st.fontSize.value)
             .bold(st.bold.value)
             .width(Length.percent(100))
-            .flexGrow(1);
+            .flexGrow(1)
+            .onContextMenu((float x, float y) @trusted {
+                ContextMenuItem[] extras = [
+                    ContextMenuItem("Copy as HTML", lucideCopy(), "Ctrl+C", () @trusted { copyAsHtml(*stp); }),
+                    ContextMenuItem("Copy as Markdown", lucideFileText(), "", () @trusted {
+                        syncToDoc(*stp);
+                        if (copyText(toMarkdown(stp.doc)))
+                            stp.status = "Copied Markdown";
+                    }),
+                    ContextMenuItem("Copy As…", null, "Ctrl+Shift+C", () @trusted { copyAsMarkdown(*stp); }),
+                    ContextMenuItem("Pop Out as Sticky", lucideExternalLink(), "", () @trusted {
+                        saveNoteIfDirty(*stp);
+                        if (stp.onPopOutSticky !is null)
+                            stp.onPopOutSticky(stp.doc);
+                    }),
+                ];
+                showContextMenu(x, y, standardTextContextMenuItems(stp.bodyEditState, &stp.bodyText, true,
+                    () @trusted { stp.dirty = true; }, extras));
+            });
     }
     else
     {
@@ -717,7 +947,16 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
                         .focusable(true)
                         .touchFriendly(true)
                         .cursor(CursorShape.Pointer)
-                        .onClick(makeCanvasSelectTextClick(stp, i)),
+                        .onClick(makeCanvasSelectTextClick(stp, i))
+                        .onContextMenu((float x, float y) @trusted {
+                            ContextMenuItem[] items = [
+                                ContextMenuItem("Edit Block", lucideFileText(), "", makeCanvasSelectTextClick(stp, i)),
+                            ];
+                            if (stp.doc.canvasTexts.length > 1)
+                                items ~= ContextMenuItem("Delete Text Block", lucideTrash(), "",
+                                    makeCanvasDeleteTextClick(stp, i), false, true);
+                            showContextMenu(x, y, items);
+                        }),
                     SurfaceRole.none, true, 6f);
             }
         }
@@ -728,7 +967,13 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
                     Icon(lucideLayers(), 14),
                     Text(format("[%s] %s", sh.kind, sh.label)).fontSize(12).color(noteFg).flexGrow(1),
                     GhostIconButton(lucideTrash(), makeCanvasDeleteShapeClick(stp, j), false, 22, 12)
-                ).spacing(6).paddingXY(10, 6).width(Length.percent(100)).alignItems(AlignItems.Center),
+                ).spacing(6).paddingXY(10, 6).width(Length.percent(100)).alignItems(AlignItems.Center)
+                    .onContextMenu((float x, float y) @trusted {
+                        showContextMenu(x, y, [
+                            ContextMenuItem("Delete Shape", lucideTrash(), "",
+                                makeCanvasDeleteShapeClick(stp, j), false, true),
+                        ]);
+                    }),
                 SurfaceRole.card, true, 6f);
         }
         auto canvasToolbar = HStack(
@@ -774,6 +1019,24 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
                 .flexGrow(1)
                 .padding(12)
                 .spacing(8)
+                .onContextMenu((float x, float y) @trusted {
+                    showContextMenu(x, y, [
+                        ContextMenuItem("Add Text Block", lucideFileText(), "", () @trusted {
+                            pushUndo(*stp);
+                            stp.doc.canvasTexts ~= CanvasText(randomUUID().toString, "Canvas text", 28,
+                                cast(float)(28 + stp.doc.canvasTexts.length * 28), cast(float) stp.fontSize.value);
+                            selectCanvasTextBlock(*stp, stp.doc.canvasTexts.length - 1);
+                            stp.dirty = true;
+                            saveNote(*stp);
+                        }),
+                        ContextMenuItem("Add Box Shape", lucideLayers(), "", () @trusted {
+                            pushUndo(*stp);
+                            stp.doc.shapes ~= CanvasShape(randomUUID().toString, "rect", 32, 32, 160, 64, "Diagram Node");
+                            stp.dirty = true;
+                            saveNote(*stp);
+                        }),
+                    ]);
+                })
         ).spacing(6).flexGrow(1).width(Length.percent(100)).alignItems(AlignItems.Stretch);
     }
 
@@ -798,7 +1061,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
 
 void handleEditorShortcut(ref EditorState st, KeyEvent ev) @trusted
 {
-    if (ev.phase != KeyPhase.Down)
+    if (ev.phase != KeyPhase.Down && ev.phase != KeyPhase.Repeat)
         return;
     ensureEditorHelpers(st);
     if (ev.ctrl && ev.shift && (ev.key == "c" || ev.key == "C"))
@@ -823,7 +1086,12 @@ void handleEditorShortcut(ref EditorState st, KeyEvent ev) @trusted
         copyAsHtml(st);
         return;
     }
-    if (ev.ctrl && (ev.key == "z" || ev.key == "Z"))
+    if (ev.ctrl && ev.shift && (ev.key == "z" || ev.key == "Z"))
+    {
+        doRedo(st);
+        return;
+    }
+    if (ev.ctrl && !ev.shift && (ev.key == "z" || ev.key == "Z"))
     {
         doUndo(st);
         return;
@@ -838,4 +1106,66 @@ void handleEditorShortcut(ref EditorState st, KeyEvent ev) @trusted
         saveNote(st);
         return;
     }
+}
+
+unittest
+{
+    // Segmented undo/redo: typing multiple lines/issues and pressing Ctrl+Z undoes only the last logical burst.
+    EditorState st;
+    st.doc = newNote("Bug tracker", "Inbox", false);
+    syncFromDoc(st);
+    resetEditorUndo(st);
+
+    void typeChunk(string chunk, bool newSeg)
+    {
+        const before = st.bodyText.value;
+        const c = st.bodyEditState.caret;
+        const a = st.bodyEditState.anchor;
+        const kind = newSeg ? TextEditKind.atomic : TextEditKind.insert;
+        if (st.bodyEditState.onBeforeEdit !is null)
+            st.bodyEditState.onBeforeEdit(before, c, a, kind, newSeg);
+        auto next = st.bodyEditState.insertText(before, chunk);
+        st.bodyText = next;
+    }
+
+    typeChunk("Issue", true);
+    typeChunk(" ", false);
+    typeChunk("1", false);
+    typeChunk("\n", true);
+    typeChunk("Issue", true);
+    typeChunk(" ", false);
+    typeChunk("2", false);
+    typeChunk("\n", true);
+    typeChunk("Issue", true);
+    typeChunk(" 3", false);
+    assert(st.bodyText.value == "Issue 1\nIssue 2\nIssue 3");
+
+    // Undo should only undo "Issue 3", preserving Issue 1 and Issue 2.
+    assert(doUndo(st));
+    assert(st.bodyText.value == "Issue 1\nIssue 2\n");
+
+    // Second undo removes the newline.
+    assert(doUndo(st));
+    assert(st.bodyText.value == "Issue 1\nIssue 2");
+
+    // Ctrl+Shift+Z shortcut triggers Redo, not Undo.
+    KeyEvent shiftZ;
+    shiftZ.key = "z";
+    shiftZ.phase = KeyPhase.Down;
+    shiftZ.ctrl = true;
+    shiftZ.shift = true;
+    handleEditorShortcut(st, shiftZ);
+    assert(st.bodyText.value == "Issue 1\nIssue 2\n");
+
+    // Structural slice safety: checklist pushUndo/doUndo must not alias slices.
+    st.doc.isChecklist = true;
+    st.doc.checklist = [ChecklistItem("1", "First", false)];
+    pushUndo(st);
+    st.doc.checklist ~= ChecklistItem("2", "Second", false);
+    assert(doUndo(st));
+    assert(st.doc.checklist.length == 1);
+
+    // Resetting undo on note switch clears prior history.
+    resetEditorUndo(st);
+    assert(!st.undo.canUndo());
 }

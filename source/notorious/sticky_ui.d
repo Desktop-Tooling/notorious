@@ -8,8 +8,11 @@ import dew;
 import dui;
 import dui.color_picker;
 import dui.components : GhostIconButton;
+import dui.context_menu : buildContextMenu, ContextMenuItem, measureContextMenuSize,
+    setContextMenuPresenter, showContextMenu, standardTextContextMenuItems;
 import dui.icons_lucide;
 import dui.overlay;
+import dui.text_edit : TextEditState, textEditStateFor;
 import notorious.model;
 import notorious.store;
 import notorious.editor_ui;
@@ -70,6 +73,10 @@ struct StickySession
     NoteStore* store;
     NoteDoc doc;
     ColorPickerState colorPicker;
+    TextEditState titleEditState;
+    TextEditState bodyEditState;
+    UndoStack!NoteDoc undo;
+    ContextMenuItem[] activeContextMenuItems;
     State!string title = State!string("");
     State!string bodyText = State!string("");
     State!string newChecklistText = State!string("");
@@ -80,14 +87,21 @@ struct StickySession
     void delegate() @safe onSaved;
     void delegate(string id) @safe onOpenInMain;
     void delegate() @safe onRequestClose;
+    void delegate(bool onTop) @safe onToggleTopmost;
 }
 
 void initStickyFromDoc(ref StickySession st, ref NoteStore store, NoteDoc doc) @trusted
 {
     st.store = &store;
-    st.doc = doc;
+    st.doc = cloneNoteDoc(doc);
     if (st.colorPicker is null)
         st.colorPicker = new ColorPickerState();
+    st.titleEditState = textEditStateFor("sticky-title-" ~ doc.id, doc.title.length);
+    st.bodyEditState = textEditStateFor("sticky-body-" ~ doc.id, doc.bodyText.length);
+    st.titleEditState.resetForExternalValue(doc.title);
+    st.bodyEditState.resetForExternalValue(doc.bodyText);
+    st.undo.clear();
+    st.activeContextMenuItems = null;
     st.title = doc.title;
     st.bodyText = doc.bodyText;
     st.dirty = false;
@@ -126,6 +140,7 @@ void saveStickyDoc(ref StickySession st) @safe
 
 void cycleStickyColor(ref StickySession st) @safe
 {
+    st.undo.push(cloneNoteDoc(st.doc));
     size_t idx = 0;
     foreach (i, c; defaultStickyColors)
     {
@@ -143,6 +158,7 @@ void cycleStickyColor(ref StickySession st) @safe
 
 void toggleStickyChecklistMode(ref StickySession st) @safe
 {
+    st.undo.push(cloneNoteDoc(st.doc));
     EditorState tmp;
     tmp.store = st.store;
     tmp.doc = st.doc;
@@ -163,6 +179,7 @@ private void addStickyChecklistItem(ref StickySession st) @safe
     auto txt = st.newChecklistText.value.strip;
     if (!txt.length)
         return;
+    st.undo.push(cloneNoteDoc(st.doc));
     st.doc.checklist ~= ChecklistItem(randomUUID().toString, txt, false);
     st.newChecklistText = "";
     saveStickyDoc(st);
@@ -190,6 +207,44 @@ void bindStickyStates(ref DuiApp app, ref StickySession st) @safe
     app.bind(st.tick);
 }
 
+ContextMenuItem[] stickyWindowContextMenuItems(StickySession* sp) @trusted
+{
+    return [
+        ContextMenuItem("Save Now", lucideSave(), "Ctrl+S", () @safe { saveStickyDoc(*sp); }),
+        ContextMenuItem("Open in Main Window", lucideExternalLink(), "", () @safe {
+            saveStickyDoc(*sp);
+            if (sp.onOpenInMain !is null)
+                sp.onOpenInMain(sp.doc.id);
+        }),
+        ContextMenuItem("Always on Top", null, "", () @safe {
+            sp.alwaysOnTop = !sp.alwaysOnTop;
+            if (sp.onToggleTopmost !is null)
+                sp.onToggleTopmost(sp.alwaysOnTop);
+        }, false, false, sp.alwaysOnTop),
+        ContextMenuItem(sp.doc.isChecklist ? "Switch to Note" : "Switch to Checklist",
+            sp.doc.isChecklist ? lucideFileText() : lucideSquareCheck(), "",
+            () @safe { toggleStickyChecklistMode(*sp); }),
+        ContextMenuItem("Cycle Sticky Color", null, "", () @safe { cycleStickyColor(*sp); }),
+        ContextMenuItem.divider(),
+        ContextMenuItem("Close Sticky", null, "Esc", () @safe {
+            saveStickyDoc(*sp);
+            if (sp.onRequestClose !is null)
+                sp.onRequestClose();
+        }),
+    ];
+}
+
+void installStickyContextPresenter(StickySession* sp, DuiApp* ap) @trusted
+{
+    setContextMenuPresenter((float x, float y, ContextMenuItem[] items) @trusted {
+        sp.activeContextMenuItems = items;
+        float mw, mh;
+        measureContextMenuSize(items, mw, mh);
+        ap.overlays.openAtPoint("sticky-context-menu", x, y, mw, mh);
+        ap.requestRebuild();
+    });
+}
+
 /// Frameless sticky note surface with light/dark color math, crisp contrast text, and Lucide icons.
 Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
 {
@@ -207,6 +262,13 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
     if (ap.buildOverlay is null)
     {
         ap.buildOverlay = (ref UiBuilder ui, float ow, float oh) @safe {
+            if (ap.overlays.activeId == "sticky-context-menu")
+            {
+                return buildContextMenu(sp.activeContextMenuItems, () @safe {
+                    ap.overlays.close();
+                    ap.requestRebuild();
+                });
+            }
             if (ap.overlays.activeId == "sticky-color")
             {
                 if (sp.colorPicker.customDialogOpen)
@@ -244,7 +306,7 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
     auto header = HStack(
         VectorIcon(&iconNotoriousGlyph, 16),
         VStack(
-            FieldBox(st.title, "Sticky title…", 26, null, null, "sticky-title-" ~ st.doc.id)
+            FieldBox(st.title, "Sticky title…", 26, null, st.titleEditState, "sticky-title-" ~ st.doc.id)
         ).flexGrow(1).alignItems(AlignItems.Stretch),
         GhostIconButton(st.doc.isChecklist ? lucideFileText() : lucideSquareCheck(), () @safe {
             toggleStickyChecklistMode(*sp);
@@ -263,7 +325,11 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
         .width(Length.percent(100))
         .height(38f)
         .alignItems(AlignItems.Center)
-        .windowDragRegion(true);
+        .windowDragRegion(true)
+        .onContextMenu((float x, float y) @trusted {
+            installStickyContextPresenter(sp, ap);
+            showContextMenu(x, y, stickyWindowContextMenuItems(sp));
+        });
 
     Widget content;
     if (st.doc.isChecklist)
@@ -291,13 +357,18 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
     else
     {
         content = boundTextArea(st.bodyText, "Jot a quick note… (Right-click top bar for menu)", 120f,
-                null, "sticky-body-" ~ st.doc.id)
+                st.bodyEditState, "sticky-body-" ~ st.doc.id)
             .background(bg)
             .color(fg)
             .fontSize(14f)
             .padding(10)
             .width(Length.percent(100))
-            .flexGrow(1);
+            .flexGrow(1)
+            .onContextMenu((float x, float y) @trusted {
+                installStickyContextPresenter(sp, ap);
+                showContextMenu(x, y, standardTextContextMenuItems(sp.bodyEditState, &sp.bodyText, true,
+                    () @safe { sp.dirty = true; }, stickyWindowContextMenuItems(sp)));
+            });
     }
 
     return Container(
@@ -310,5 +381,9 @@ Widget buildStickyRoot(ref StickySession st, ref DuiApp app) @trusted
         .background(bg)
         .width(Length.percent(100))
         .height(Length.percent(100))
-        .alignItems(AlignItems.Stretch);
+        .alignItems(AlignItems.Stretch)
+        .onContextMenu((float x, float y) @trusted {
+            installStickyContextPresenter(sp, ap);
+            showContextMenu(x, y, stickyWindowContextMenuItems(sp));
+        });
 }

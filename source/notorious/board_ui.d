@@ -12,6 +12,7 @@ import std.string : splitLines, strip;
 import dew;
 import dui;
 import dui.color_picker : contrastTextFor, resolveStickyThemeColor;
+import dui.context_menu : DropdownButton, showContextMenu;
 import dui.icons_lucide;
 import dui.theme_paint : hintCustomPaint;
 
@@ -358,18 +359,20 @@ private Widget boardTopToolbar(ref CatalogState catalog, NoteDoc[] visibleNotes,
     items ~= VStack(FieldBox(catalog.search, "Search sticky notes & checklists…", 30))
         .width(240).flexGrow(1);
     items ~= Label(format("%s note(s)", visibleNotes.length), LabelStyle.caption);
-    items ~= StyledButton("+ Note", ButtonVariant.secondary, () @safe {
-        if (cap.onNew !is null)
-            cap.onNew();
-    });
-    items ~= StyledButton("+ Checklist", ButtonVariant.secondary, () @safe {
-        if (cap.onNewChecklist !is null)
-            cap.onNewChecklist();
-    });
-    items ~= StyledButton("+ Sticky", ButtonVariant.secondary, () @safe {
-        if (cap.onNewSticky !is null)
-            cap.onNewSticky();
-    });
+    items ~= DropdownButton(
+        lucidePlus(),
+        "New",
+        () @safe {
+            if (cap.onOpenNewMenu !is null)
+                cap.onOpenNewMenu(cap.newBtnX, cap.newBtnY, cap.newBtnW, cap.newBtnH);
+        },
+        ButtonVariant.accent,
+        (float x, float y, float w, float h) @safe {
+            cap.newBtnX = x;
+            cap.newBtnY = y;
+            cap.newBtnW = w;
+            cap.newBtnH = h;
+        });
     foreach (c; extraRightControls)
         items ~= c;
     return hintSurface(
@@ -407,7 +410,8 @@ Widget buildGridBoard(ref CatalogState catalog, bool isDark, float availW,
                     hitCardHeaderAction(rc.x, rc.y, rc.w, ev.x, ev.y, act);
                     rc.hovered = true;
                     rc.hoveredAction = act;
-                    if (ev.phase == PointerPhase.Down)
+                    if (ev.phase == PointerPhase.Down
+                        && (ev.kind != PointerKind.Mouse || ev.button == PointerButton.Left))
                     {
                         cap.selectedId = docCopy.id;
                         if (act == CardHoverAction.popout)
@@ -418,6 +422,10 @@ Widget buildGridBoard(ref CatalogState catalog, bool isDark, float availW,
                         else if (onOpenNote !is null)
                             onOpenNote(docCopy.id);
                     }
+                })
+                .onContextMenu((float x, float y) @safe {
+                    cap.selectedId = docCopy.id;
+                    showContextMenu(x, y, noteContextMenuItems(cap, docCopy));
                 }),
             (ref DisplayList list, const ref ThemeTokens tokens, float x, float y, float w, float h) @safe {
                 rc.x = x;
@@ -442,7 +450,7 @@ Widget buildGridBoard(ref CatalogState catalog, bool isDark, float availW,
     {
         gridRows ~= Card(
             Label("No notes match this filter yet.", LabelStyle.headline),
-            Label("Use + Note, + Checklist, or + Sticky above to create a sticky card on the board.", LabelStyle.secondary),
+            Label("Use + New above to create a note, checklist, or sticky card.", LabelStyle.secondary),
         );
     }
 
@@ -455,7 +463,10 @@ Widget buildGridBoard(ref CatalogState catalog, bool isDark, float availW,
                 .width(Length.percent(100))
                 .alignItems(AlignItems.Start))
             .flexGrow(1)
-            .width(Length.percent(100)),
+            .width(Length.percent(100))
+            .onContextMenu((float x, float y) @safe {
+                showContextMenu(x, y, newNoteContextMenuItems(cap));
+            }),
     ).spacing(0).width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
@@ -574,7 +585,8 @@ Widget buildTableBoard(ref CatalogState catalog, ref TableBoardState tb, bool is
                 const originX = tbp.lastCanvasX + tbp.panX;
                 const originY = tbp.lastCanvasY + tbp.panY;
 
-                if (ev.phase == PointerPhase.Down)
+                if (ev.phase == PointerPhase.Down
+                    && (ev.kind != PointerKind.Mouse || ev.button == PointerButton.Left))
                 {
                     tbp.dragNoteId = null;
                     tbp.panning = false;
@@ -733,6 +745,22 @@ Widget buildTableBoard(ref CatalogState catalog, ref TableBoardState tb, bool is
                     }
                     tbp.panning = false;
                 }
+            })
+            .onContextMenu((float x, float y) @trusted {
+                const ox = tbp.lastCanvasX + tbp.panX;
+                const oy = tbp.lastCanvasY + tbp.panY;
+                foreach_reverse (ref doc; tbp.noteOrderCache)
+                {
+                    const cx = ox + doc.tableX;
+                    const cy = oy + doc.tableY;
+                    if (x >= cx && x <= cx + StickyCardW && y >= cy && y <= cy + StickyCardH)
+                    {
+                        cap.selectedId = doc.id;
+                        showContextMenu(x, y, noteContextMenuItems(cap, doc));
+                        return;
+                    }
+                }
+                showContextMenu(x, y, newNoteContextMenuItems(cap));
             }),
         (ref DisplayList list, const ref ThemeTokens tokens, float x, float y, float w, float h) @safe {
             tbp.lastCanvasX = x;

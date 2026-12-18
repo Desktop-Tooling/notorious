@@ -108,7 +108,7 @@ private Sz fixNode(ref NodeStore s, NodeId id, NodeKind parentKind, bool parentS
     case NodeKind.Button:
         {
             auto label = n.text.length ? n.text : n.placeholder;
-            r.w = measureText(label, n.fontSize, n.bold, n.fontFamily) + n.padX * 2;
+            r.w = measureText(label, n.fontSize, n.bold, n.fontFamily) + n.padX * 2 + 2f;
             if (n.kind == NodeKind.Button)
                 r.w += 16;
             r.h = n.fontSize * (n.bold ? 1.4f : 1.25f) + n.padY * 2;

@@ -91,6 +91,32 @@ struct NoteDoc
     int tableZ = 0;
 }
 
+/// Return an independent deep copy of `src` so undo/redo snapshots never alias slices.
+NoteDoc cloneNoteDoc(const ref NoteDoc src) @safe nothrow
+{
+    NoteDoc copy;
+    copy.id = src.id;
+    copy.title = src.title;
+    copy.folder = src.folder;
+    copy.pinned = src.pinned;
+    copy.tags = src.tags.length ? src.tags.dup : null;
+    copy.isChecklist = src.isChecklist;
+    copy.checklist = src.checklist.length ? src.checklist.dup : null;
+    copy.mode = src.mode;
+    copy.bodyText = src.bodyText;
+    copy.spans = src.spans.length ? src.spans.dup : null;
+    copy.canvasTexts = src.canvasTexts.length ? src.canvasTexts.dup : null;
+    copy.shapes = src.shapes.length ? src.shapes.dup : null;
+    copy.background = src.background;
+    copy.lineEnding = src.lineEnding;
+    copy.encoding = src.encoding;
+    copy.updatedIso = src.updatedIso;
+    copy.tableX = src.tableX;
+    copy.tableY = src.tableY;
+    copy.tableZ = src.tableZ;
+    return copy;
+}
+
 /// True when canvas still only has text blocks (safe to reverse to notepad).
 bool canRevertToText(const ref NoteDoc doc) @safe pure nothrow
 {

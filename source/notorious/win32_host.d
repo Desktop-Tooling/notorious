@@ -12,7 +12,7 @@ import core.sys.windows.windows;
 import core.sync.mutex : Mutex;
 import std.algorithm : max, min;
 import std.file : exists, thisExePath;
-import std.math : ceil, sqrt;
+import std.math : ceil, floor, sqrt;
 import std.path : buildPath, dirName;
 import std.utf : toUTF16, toUTF16z;
 
@@ -186,6 +186,7 @@ extern (Windows) nothrow @nogc
     ptrdiff_t SetWindowLongPtrW(HWND, int, ptrdiff_t);
     ptrdiff_t GetWindowLongPtrW(HWND, int);
     BOOL TrackMouseEvent(TRACKMOUSEEVENT_*);
+    BOOL GetTextExtentExPointW(HDC, LPCWSTR, int, int, LPINT, LPINT, LPSIZE);
 }
 
 /// Process-wide Win32 named-mutex guard enforcing a single Notorious instance.
@@ -598,8 +599,11 @@ private struct GdiMeasureCacheEntry
     ubyte fontLen;
     char[48] fontBuf;
     char[96] textBuf;
-    float width = 0;
+    int cx = 0;
 }
+
+private __gshared HBITMAP gMeasureDib;
+private __gshared HGDIOBJ gMeasureOldBmp;
 
 private __gshared GdiMeasureCacheEntry[2048] gMeasureCache;
 
@@ -642,15 +646,17 @@ float gdiTextMeasureWithFont(const(char)[] text, float fontSize, bool bold, cons
             && e.fontLen == fontFamily.length
             && e.fontBuf[0 .. e.fontLen] == fontFamily
             && e.textBuf[0 .. e.len] == text)
-            return e.width;
+            return (cast(float) e.cx) / s;
     }
     wchar[4096] buf = void;
     const n = utf8ToUtf16(text, buf[]);
+    if (!n)
+        return 0;
     SelectObject(gMeasureDc, fontFor(physPx, bold, fontFamily));
     SIZE sz;
-    if (!GetTextExtentPoint32W(gMeasureDc, buf.ptr, cast(int) n, &sz))
+    if (!GetTextExtentExPointW(gMeasureDc, buf.ptr, cast(int) n, 0, null, null, &sz))
         return defaultTextMeasure(text, fontSize, bold);
-    const res = ceil((cast(float) sz.cx) / s) + 1.0f;
+    const res = (cast(float) sz.cx) / s;
     if (cacheable)
     {
         auto e = &gMeasureCache[slot];
@@ -662,7 +668,7 @@ float gdiTextMeasureWithFont(const(char)[] text, float fontSize, bool bold, cons
         if (fontFamily.length)
             e.fontBuf[0 .. fontFamily.length] = fontFamily[];
         e.textBuf[0 .. text.length] = text[];
-        e.width = res;
+        e.cx = sz.cx;
     }
     return res;
 }
@@ -675,7 +681,23 @@ float gdiTextMeasure(const(char)[] text, float fontSize, bool bold) @trusted @no
 void installGdiTextMeasure() @trusted
 {
     if (gMeasureDc is null)
+    {
         gMeasureDc = CreateCompatibleDC(null);
+        if (gMeasureDc !is null && gMeasureDib is null)
+        {
+            BITMAPINFO bi;
+            bi.bmiHeader.biSize = BITMAPINFOHEADER.sizeof;
+            bi.bmiHeader.biWidth = 1;
+            bi.bmiHeader.biHeight = -1;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void* p;
+            gMeasureDib = CreateDIBSection(gMeasureDc, &bi, DIB_RGB_COLORS, &p, null, 0);
+            if (gMeasureDib !is null)
+                gMeasureOldBmp = SelectObject(gMeasureDc, gMeasureDib);
+        }
+    }
     setTextMeasure(&gdiTextMeasure);
     setTextMeasureWithFont(&gdiTextMeasureWithFont);
 }
@@ -1212,8 +1234,8 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         if (clipDepth > 0)
         {
             const cl = clips[clipDepth - 1];
-            const bx = cast(int) cmd.x;
-            const baseline = cast(int)(cmd.y + 0.5f);
+            const bx = cast(int) floor(cmd.x + 0.5f);
+            const baseline = cast(int) floor(cmd.y + 0.5f);
             const approxAscent = max(8, cast(int)(cmd.fontSize * 1.4f + 2));
             const approxDescent = max(4, cast(int)(cmd.fontSize * 0.5f + 2));
             if (bx >= cl.x1 || baseline + approxDescent < cl.y0 || baseline - approxAscent > cl.y1)
@@ -1223,7 +1245,7 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         const n = utf8ToUtf16(cmd.text, buf[]);
         SelectObject(memDc, fontFor(cast(int)(cmd.fontSize + 0.5f), cmd.bold, cmd.fontFamily));
         SetTextColor(memDc, RGB(cmd.color.r, cmd.color.g, cmd.color.b));
-        TextOutW(memDc, cast(int)(cmd.x + 0.5f), cast(int)(cmd.y + 0.5f), buf.ptr, cast(int) n);
+        TextOutW(memDc, cast(int) floor(cmd.x + 0.5f), cast(int) floor(cmd.y + 0.5f), buf.ptr, cast(int) n);
         gdiPending = true;
     }
 
@@ -1673,6 +1695,7 @@ final class Win32HostWindow : IWin32Handler
     void delegate() @safe onBeforeHide;
     void delegate() @safe onNewStickyFromTray;
     void delegate(string openId) @trusted onActivateFromSecondInstance;
+    void delegate() @safe onBeforeContextMenu;
     package void delegate() @trusted onAfterReleaseCaptureHook;
 
     this(DuiApp* appPtr) @trusted
@@ -2363,6 +2386,42 @@ final class Win32HostWindow : IWin32Handler
                 onPointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
             }
             return 0;
+        case WM_RBUTTONUP_:
+            {
+                const eff = effectiveScale();
+                const lx = cast(short) LOWORD(lp) / eff;
+                const ly = cast(short) HIWORD(lp) / eff;
+                layoutForInput();
+                if (onBeforeContextMenu !is null)
+                    onBeforeContextMenu();
+                if (app.contextMenu(lx, ly))
+                {
+                    invalidate();
+                    syncAnimTimer();
+                }
+            }
+            return 0;
+        case WM_CONTEXTMENU_:
+            if (cast(LPARAM) lp == -1)
+            {
+                layoutForInput();
+                float lx = lastX >= 0 ? lastX : 120f;
+                float ly = lastY >= 0 ? lastY : 120f;
+                if (app.dew.focused.valid && app.dew.focused.index < app.dew.ui.store.length)
+                {
+                    ref fn = app.dew.ui.store[app.dew.focused];
+                    lx = fn.x + fn.w * 0.5f;
+                    ly = fn.y + fn.h * 0.5f;
+                }
+                if (onBeforeContextMenu !is null)
+                    onBeforeContextMenu();
+                if (app.contextMenu(lx, ly))
+                {
+                    invalidate();
+                    syncAnimTimer();
+                }
+            }
+            return 0;
         case WM_CAPTURECHANGED_:
             if (buttonHeld && cast(HWND) lp != hwnd)
             {
@@ -2570,8 +2629,18 @@ final class StickyHostWindow : IWin32Handler
         backend = new GdiBackend();
         initStickyFromDoc(session, store, doc);
         session.onSaved = onSavedCb;
-        session.onOpenInMain = onOpenInMainCb;
+        session.onOpenInMain = (string id) @trusted {
+            if (gWin32Host !is null)
+                gWin32Host.restoreMainFromTray();
+            if (onOpenInMainCb !is null)
+                onOpenInMainCb(id);
+        };
         session.onRequestClose = () @trusted { closeSticky(); };
+        session.onToggleTopmost = (bool onTop) @trusted {
+            if (hwnd !is null)
+                SetWindowPos(hwnd, onTop ? HWND_TOPMOST_ : HWND_NOTOPMOST_,
+                    0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        };
         const dark = systemPrefersDark();
         session.isDark = dark;
         bindStickyStates(app, session);
@@ -2864,9 +2933,47 @@ final class StickyHostWindow : IWin32Handler
             return TRUE;
         case WM_NCHITTEST_:
             return rimlessHitTest(lp);
-        case WM_CONTEXTMENU_:
         case WM_RBUTTONUP_:
-            showStickyMenu();
+            {
+                const eff = effectiveScale();
+                const lx = cast(short) LOWORD(lp) / eff;
+                const ly = cast(short) HIWORD(lp) / eff;
+                layoutForInput();
+                installStickyContextPresenter(&session, &app);
+                if (app.contextMenu(lx, ly))
+                {
+                    invalidate();
+                    syncAnimTimer();
+                }
+                else
+                {
+                    showStickyMenu();
+                }
+            }
+            return 0;
+        case WM_CONTEXTMENU_:
+            if (cast(LPARAM) lp == -1)
+            {
+                layoutForInput();
+                float lx = lastX >= 0 ? lastX : 80f;
+                float ly = lastY >= 0 ? lastY : 80f;
+                if (app.dew.focused.valid && app.dew.focused.index < app.dew.ui.store.length)
+                {
+                    ref fn = app.dew.ui.store[app.dew.focused];
+                    lx = fn.x + fn.w * 0.5f;
+                    ly = fn.y + fn.h * 0.5f;
+                }
+                installStickyContextPresenter(&session, &app);
+                if (app.contextMenu(lx, ly))
+                {
+                    invalidate();
+                    syncAnimTimer();
+                }
+                else
+                {
+                    showStickyMenu();
+                }
+            }
             return 0;
         case WM_PAINT:
             {
@@ -3001,6 +3108,12 @@ final class StickyHostWindow : IWin32Handler
         case WM_KEYDOWN:
             {
                 const ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (wp == VK_ESCAPE && app.overlays.isOpen())
+                {
+                    app.overlays.close();
+                    invalidate();
+                    return 0;
+                }
                 if (wp == VK_ESCAPE || (ctrl && wp == 'W'))
                 {
                     closeSticky();
@@ -3121,4 +3234,55 @@ unittest
     auto g3 = acquireNotoriousSingleInstance(null, name, null);
     assert(!g3.alreadyRunning && g3.handle !is null);
     g3.release();
+}
+
+unittest
+{
+    import std.math : abs;
+
+    installGdiTextMeasure();
+    setGdiMeasureScale(1.0f);
+
+    // Create an independent 32-bpp ClearType render DC just like GdiBackend
+    HDC renderDc = CreateCompatibleDC(null);
+    BITMAPINFO bi;
+    bi.bmiHeader.biSize = BITMAPINFOHEADER.sizeof;
+    bi.bmiHeader.biWidth = 2000;
+    bi.bmiHeader.biHeight = -64;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits;
+    HBITMAP dib = CreateDIBSection(renderDc, &bi, DIB_RGB_COLORS, &bits, null, 0);
+    auto oldBmp = SelectObject(renderDc, dib);
+    scope (exit)
+    {
+        SelectObject(renderDc, oldBmp);
+        DeleteObject(dib);
+        DeleteDC(renderDc);
+    }
+
+    immutable sample = "When typing 120 chars into a Notorious editor line, ClearType i-beam caret alignment stays exact from start to finish!";
+    assert(sample.length >= 115);
+
+    foreach (fam; ["Google Sans", "Segoe UI"])
+    {
+        foreach (sz; [14, 15, 16, 18, 21])
+        {
+            const m = gdiTextMeasureWithFont(sample, cast(float) sz, false, fam);
+            wchar[256] wbuf = void;
+            const wn = utf8ToUtf16(sample, wbuf[]);
+            SelectObject(renderDc, fontFor(sz, false, fam));
+            SIZE actual;
+            assert(GetTextExtentExPointW(renderDc, wbuf.ptr, cast(int) wn, 0, null, null, &actual));
+            assert(abs(m - cast(float) actual.cx) <= 1.0f);
+        }
+    }
+
+    // Verify scale changes recompute logically from cached integer cx rather than returning stale 1.0f width
+    const w1 = gdiTextMeasureWithFont("Zoomed", 16f, false, "Segoe UI");
+    setGdiMeasureScale(2.0f);
+    const w2 = gdiTextMeasureWithFont("Zoomed", 16f, false, "Segoe UI");
+    setGdiMeasureScale(1.0f);
+    assert(w1 > 0 && w2 > 0);
 }

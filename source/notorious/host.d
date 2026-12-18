@@ -10,6 +10,7 @@ import dew;
 import dew.inspect : auditLayout, LayoutIssueKind;
 import dui;
 import dui.color_picker;
+import dui.context_menu : buildContextMenu, ContextMenuItem, measureContextMenuSize, setContextMenuPresenter;
 import dui.controls;
 import dui.deep_link : DeepLinkController;
 import dui.font_size_picker;
@@ -64,6 +65,7 @@ struct AppSession
     NodeId hideCloseBtnId;
     float[4] closeBtnRect = [0f, 0f, 0f, 0f];
     bool isDark;
+    ContextMenuItem[] activeContextMenuItems;
     void delegate() @safe onHideMain;
     void delegate() @safe onMinimize;
     void delegate() @safe onMaximizeRestore;
@@ -154,6 +156,7 @@ void wireCatalog(ref AppSession s) @trusted
             sp.editor.doc = rest[0];
             sp.catalog.selectedId = rest[0].id;
             syncFromDoc(sp.editor);
+            resetEditorUndo(sp.editor);
         }
         else
         {
@@ -162,6 +165,7 @@ void wireCatalog(ref AppSession s) @trusted
             sp.editor.doc = blank;
             sp.catalog.selectedId = blank.id;
             syncFromDoc(sp.editor);
+            resetEditorUndo(sp.editor);
         }
         sp.tick = sp.tick.value + 1;
     };
@@ -188,6 +192,61 @@ void wireCatalog(ref AppSession s) @trusted
         if (sp.onOpenSticky !is null)
             sp.onOpenSticky(n);
         sp.tick = sp.tick.value + 1;
+    };
+    s.catalog.onNewInFolder = (string folderName, bool asChecklist) @safe {
+        auto n = newNote(asChecklist ? "New Checklist" : "Untitled Note", folderName, asChecklist);
+        sp.store.save(n);
+        sp.tableBoard.noteOrderCache = null;
+        sp.catalog.filterMode = SidebarFilter.folder;
+        sp.catalog.activeFolder = folderName;
+        openEditor(*sp, n.id);
+    };
+    s.catalog.onDuplicate = (string id) @safe {
+        duplicateNote(*sp, id);
+    };
+    s.catalog.onTogglePin = (string id) @trusted {
+        auto d = sp.store.load(id);
+        d.pinned = !d.pinned;
+        sp.store.save(d);
+        if (sp.editor.doc.id == id)
+            sp.editor.doc.pinned = d.pinned;
+        sp.tableBoard.noteOrderCache = null;
+        sp.tick = sp.tick.value + 1;
+    };
+    s.catalog.onPopOutSticky = (string id) @trusted {
+        if (sp.editor.doc.id == id)
+            saveNoteIfDirty(sp.editor);
+        auto d = sp.store.load(id);
+        if (sp.onOpenSticky !is null)
+            sp.onOpenSticky(d);
+    };
+    s.catalog.onConvertChecklist = (string id) @trusted {
+        if (sp.editor.doc.id == id)
+        {
+            toggleChecklistConversion(sp.editor);
+            return;
+        }
+        auto d = sp.store.load(id);
+        if (d.isChecklist)
+            convertChecklistToNote(d);
+        else
+            convertNoteToChecklist(d);
+        sp.store.save(d);
+        sp.tableBoard.noteOrderCache = null;
+        sp.tick = sp.tick.value + 1;
+    };
+    s.catalog.onDeleteNote = (string id) @trusted {
+        sp.store.remove(id);
+        sp.tableBoard.noteOrderCache = null;
+        if (sp.editor.doc.id == id)
+        {
+            if (sp.editor.onDeleted !is null)
+                sp.editor.onDeleted(id);
+        }
+        else
+        {
+            sp.tick = sp.tick.value + 1;
+        }
     };
     s.catalog.onOpen = (string id) @safe { openEditor(*sp, id); };
     s.catalog.onSettings = () @safe { sp.screen = Screen.settings; sp.tick = sp.tick.value + 1; };
@@ -217,6 +276,23 @@ void wireCatalog(ref AppSession s) @trusted
     };
 }
 
+void duplicateNote(ref AppSession s, string id) @trusted
+{
+    import std.uuid : randomUUID;
+    if (s.editor.doc.id == id)
+        saveNoteIfDirty(s.editor);
+    auto orig = s.store.load(id);
+    auto copy = cloneNoteDoc(orig);
+    copy.id = randomUUID().toString;
+    copy.title = (orig.title.length ? orig.title : "Untitled") ~ " (Copy)";
+    copy.pinned = false;
+    copy.tableX = float.nan;
+    copy.tableY = float.nan;
+    s.store.save(copy);
+    s.tableBoard.noteOrderCache = null;
+    openEditor(s, copy.id);
+}
+
 void openEditor(ref AppSession s, string id) @trusted
 {
     if (s.editor.store !is null && s.editor.doc.id.length && s.editor.doc.id != id)
@@ -225,6 +301,7 @@ void openEditor(ref AppSession s, string id) @trusted
     s.editor.doc = s.store.load(id);
     s.catalog.selectedId = id;
     syncFromDoc(s.editor);
+    resetEditorUndo(s.editor);
     if (!s.editor.doc.spans.length)
     {
         s.editor.fontSize = clamp(s.settings.fontSize, 8, 72);
@@ -236,13 +313,54 @@ void openEditor(ref AppSession s, string id) @trusted
     s.tick = s.tick.value + 1;
 }
 
-private void setupOverlays(ref AppSession s, ref DuiApp app) @trusted
+private ContextMenuPresenter makeMainContextPresenter(ref AppSession s, ref DuiApp app) @trusted
 {
-    if (app.buildOverlay !is null)
-        return;
     auto sp = &s;
     auto ap = &app;
+    return (float x, float y, ContextMenuItem[] items) @trusted {
+        sp.activeContextMenuItems = items;
+        float mw, mh;
+        measureContextMenuSize(items, mw, mh);
+        ap.overlays.openAtPoint("context-menu", x, y, mw, mh);
+        ap.requestRebuild();
+    };
+}
+
+private void setupOverlays(ref AppSession s, ref DuiApp app) @trusted
+{
+    auto sp = &s;
+    auto ap = &app;
+    setContextMenuPresenter(makeMainContextPresenter(s, app));
+    s.catalog.onOpenNewMenu = (float ax, float ay, float aw, float ah) @trusted {
+        if (ap.overlays.activeId == "new-note-menu")
+        {
+            ap.overlays.close();
+            ap.requestRebuild();
+            return;
+        }
+        auto items = newNoteContextMenuItems(&sp.catalog);
+        float mw, mh;
+        measureContextMenuSize(items, mw, mh);
+        ap.overlays.openMenuBelowAnchor("new-note-menu", ax, ay, aw, ah, mw, mh);
+        ap.requestRebuild();
+    };
+    if (app.buildOverlay !is null)
+        return;
     app.buildOverlay = (ref UiBuilder ui, float ow, float oh) @trusted {
+        if (ap.overlays.activeId == "context-menu")
+        {
+            return buildContextMenu(sp.activeContextMenuItems, () @safe {
+                ap.overlays.close();
+                ap.requestRebuild();
+            });
+        }
+        if (ap.overlays.activeId == "new-note-menu")
+        {
+            return buildContextMenu(newNoteContextMenuItems(&sp.catalog), () @safe {
+                ap.overlays.close();
+                ap.requestRebuild();
+            });
+        }
         if (ap.overlays.activeId == "color-picker")
         {
             if (sp.editor.colorPicker.customDialogOpen)
@@ -1037,6 +1155,9 @@ version (NotoriousWindowed)
             app.theme.reset(session.isDark ? ThemeMode.dark : ThemeMode.light);
 
             auto win = new Win32HostWindow(&app);
+            win.onBeforeContextMenu = () @trusted {
+                setContextMenuPresenter(makeMainContextPresenter(*sp, *ap));
+            };
             session.onThemeChanged = (bool dark) @trusted {
                 win.syncWindowBackground(ap.theme.current.colors.windowBackground);
                 win.startAnimTimer();
@@ -1103,10 +1224,21 @@ version (NotoriousWindowed)
                 {
                     if (ev.ctrl)
                     {
-                        handleEditorShortcut(sp.editor, ev);
-                        return ev.key == "S" || ev.key == "s"
-                            || ev.key == "Z" || ev.key == "z"
-                            || ev.key == "Y" || ev.key == "y";
+                        const textFocused = ap.dew.focused.valid
+                            && ap.dew.focused.index < ap.dew.ui.store.length
+                            && ap.dew.ui.store[ap.dew.focused].kind == NodeKind.TextField;
+                        if (ev.key == "S" || ev.key == "s" || (ev.shift && (ev.key == "C" || ev.key == "c")))
+                        {
+                            handleEditorShortcut(sp.editor, ev);
+                            return true;
+                        }
+                        if (!textFocused && (ev.key == "Z" || ev.key == "z"
+                            || ev.key == "Y" || ev.key == "y"
+                            || ev.key == "C" || ev.key == "c"))
+                        {
+                            handleEditorShortcut(sp.editor, ev);
+                            return true;
+                        }
                     }
                 }
                 return false;
@@ -1706,11 +1838,20 @@ unittest
             assert(n.icon.name != "settings" && n.icon.name != "settings-cog");
     }
 
-    // Color picker dropdown opens cleanly on tap (main UI bug fix)
+    // + New DropdownButton opens cleanly on tap without clipping
+    float nbx, nby;
+    assert(findCenterOfText("New", nbx, nby));
+    app.tap(nbx, nby);
+    assert(app.overlays.activeId == "new-note-menu");
+    app.overlays.close();
+    syncLayout();
+
+    // Color picker dropdown in editor pane opens cleanly on tap (main UI bug fix)
     bool tappedColor = false;
     foreach (ref n; app.dew.ui.store.nodes)
     {
-        if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == "chevron-down" && n.y > 44f)
+        if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == "chevron-down"
+            && n.y > 44f && n.x > 400f)
         {
             app.tap(n.x + n.w * 0.5f, n.y + n.h * 0.5f);
             tappedColor = true;
