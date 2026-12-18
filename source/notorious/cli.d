@@ -14,7 +14,7 @@ import notorious.model;
 import notorious.store;
 import notorious.versioninfo;
 
-private enum string cliHelpText = import("help.sdl");
+private enum string cliHelpText = import("help.kdl");
 
 bool isCliSubcommand(string arg) @safe pure nothrow
 {
