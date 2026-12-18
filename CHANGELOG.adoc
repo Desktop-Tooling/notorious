@@ -1,5 +1,7 @@
 = changelog
 
+See also the link:https://desktop-tooling.github.io/docs/home/changelog/[Desktop Tooling Docs Hub Changelog].
+
 == 2026-12-18 — ClearType I-beam fix, segmented undo/redo, right-click menus & `+ New` dropdown (0.6.0)
 
 * Fixed typing I-beam / caret progressive misalignment by measuring Win32 ClearType GDI text against a 32-bpp DIB with `GetTextExtentExPointW`, caching raw physical pixel advances divided by live scale, removing synthetic width offsets, and using `floor(x + 0.5f)` baseline rounding.
