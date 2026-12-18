@@ -1,5 +1,12 @@
 = changelog
 
+== 2026-12-18 — Min/max caption buttons, Close red hover fix, Classic list sort animation & Settings polish (0.5.3)
+
+* Restored Minimize and Maximize/Restore caption buttons to the main window title bar alongside Hide/Close, and fixed the Close (`X`) button red hover fade + `WM_MOUSELEAVE` hover clearing (`dui` `0.1.13`).
+* Added smooth 220ms FLIP re-sort animation in Classic list mode when notes or sticky notes reorder, and upgraded the List/Grid switcher to `CompoundModeToggle`.
+* Refined Settings with aligned `SettingRow` rows, `CompoundModeToggle` switches (Theme, Scrollbar Mode, Font Smoothing, 2D Vector & Icons), `NumericUpDown` for Default Editor Font Size, and vector `RadioGroup` for Pop-up Sticky Notes Taskbar.
+* Switched CLI help import from `help.sdl` to `help.kdl`.
+
 == 2026-12-16 — Classic/Grid/Table sticky views, PieceTable + Lucide WYSIWYG & singleton mode (0.4.0)
 
 * Added centered 3-way **Classic | Grid | Table** workspace mode slider-throggle (`ModeThroggle`) with tactile Grid preview cards, bottom snippet fade-out gradients, and draggable overlapping Z-ordered Table cards (`Tidy Grid`, `Cascade`, `Reset View`, persisted `tableX`/`tableY`/`tableZ`).

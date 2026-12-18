@@ -1,6 +1,6 @@
 /**
  * Native Win32 ClearType DIB/GDI host for Notorious (`WINDOWS_GUI` subsystem,
- * zero console flash, edgeless rimless main window with hidden min/max,
+ * zero console flash, edgeless rimless main window with min/max/hide caption buttons,
  * Windows system tray persistence, independent frameless Sticky Note windows,
  * live smooth resize, DPI scaling, cached GDI text metrics, and scrollbars).
  */
@@ -59,6 +59,11 @@ private enum int BLACK_BRUSH_ = 4;
 private enum DWORD FR_PRIVATE_ = 0x10;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
+private enum UINT WM_MOUSELEAVE_ = 0x02A3;
+private enum DWORD TME_LEAVE_ = 0x00000002;
+private enum int SW_MINIMIZE_ = 6;
+private enum int SW_MAXIMIZE_ = 3;
+private enum int SW_RESTORE_ = 9;
 
 package enum LRESULT HTCLIENT_ = 1;
 private enum LRESULT HTCAPTION_ = 2;
@@ -141,6 +146,14 @@ private struct COPYDATASTRUCT_
     PVOID lpData;
 }
 
+private struct TRACKMOUSEEVENT_
+{
+    DWORD cbSize;
+    DWORD dwFlags;
+    HWND hwndTrack;
+    DWORD dwHoverTime;
+}
+
 pragma(lib, "user32");
 pragma(lib, "gdi32");
 pragma(lib, "advapi32");
@@ -172,6 +185,7 @@ extern (Windows) nothrow @nogc
     BOOL SetWindowTextW(HWND, LPCWSTR);
     ptrdiff_t SetWindowLongPtrW(HWND, int, ptrdiff_t);
     ptrdiff_t GetWindowLongPtrW(HWND, int);
+    BOOL TrackMouseEvent(TRACKMOUSEEVENT_*);
 }
 
 /// Process-wide Win32 named-mutex guard enforcing a single Notorious instance.
@@ -1643,6 +1657,7 @@ final class Win32HostWindow : IWin32Handler
     float scale = 1.0f;
     float lastX = -1, lastY = -1;
     bool buttonHeld;
+    bool trackingMouseLeave;
     int dispatchDepth;
     ulong lastFrameTick;
     bool animTimerActive;
@@ -1741,11 +1756,20 @@ final class Win32HostWindow : IWin32Handler
         return true;
     }
 
+    package void cloakForTest() @trusted nothrow
+    {
+        if (hwnd !is null && pDwmSetAttr !is null)
+        {
+            BOOL cloak = TRUE;
+            pDwmSetAttr(hwnd, 13, &cloak, BOOL.sizeof); // DWMWA_CLOAK
+        }
+    }
+
     package void renderFrameForTest() @trusted
     {
         if (app is null)
             return;
-        layoutForInput(false);
+        layoutForInput(true);
         backend.overlayColor = app.theme.current.colors.tertiaryLabel;
         backend.overlayScale = effectiveScale();
         backend.target = null;
@@ -1816,6 +1840,23 @@ final class Win32HostWindow : IWin32Handler
             onBeforeHide();
         if (hwnd !is null)
             ShowWindow(hwnd, SW_HIDE);
+    }
+
+    void minimizeWindow() @trusted
+    {
+        if (hwnd !is null)
+            ShowWindow(hwnd, SW_MINIMIZE_);
+    }
+
+    void toggleMaximize() @trusted
+    {
+        if (hwnd !is null)
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE_ : SW_MAXIMIZE_);
+    }
+
+    bool isMaximized() @trusted nothrow
+    {
+        return hwnd !is null && IsZoomed(hwnd) != 0;
     }
 
     void restoreMainFromTray() @trusted
@@ -2077,6 +2118,15 @@ final class Win32HostWindow : IWin32Handler
             invalidate();
             syncAnimTimer();
         }
+        else if (ev.phase == PointerPhase.Move && app.hoveredNode != prevHover)
+        {
+            const prevRole = app.paintHints.lookup(prevHover).surfaceRole;
+            const nextRole = app.paintHints.lookup(app.hoveredNode).surfaceRole;
+            if (prevRole == SurfaceRole.windowCloseHover || nextRole == SurfaceRole.windowCloseHover)
+                app.requestRebuild();
+            invalidate();
+            syncAnimTimer();
+        }
         else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover || app.needsRebuild || buttonHeld || app.overlays.isOpen())
         {
             invalidate();
@@ -2261,8 +2311,36 @@ final class Win32HostWindow : IWin32Handler
             return 0;
         case WM_MOUSEMOVE:
             {
+                if (!trackingMouseLeave)
+                {
+                    TRACKMOUSEEVENT_ tme;
+                    tme.cbSize = TRACKMOUSEEVENT_.sizeof;
+                    tme.dwFlags = TME_LEAVE_;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme))
+                        trackingMouseLeave = true;
+                }
                 const eff = effectiveScale();
                 onPointer(mouseMove(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff, buttonHeld));
+            }
+            return 0;
+        case WM_MOUSELEAVE_:
+            trackingMouseLeave = false;
+            if (!buttonHeld)
+            {
+                const prevRole = app !is null ? app.paintHints.lookup(app.hoveredNode).surfaceRole : SurfaceRole.none;
+                lastX = -1;
+                lastY = -1;
+                if (app !is null)
+                {
+                    app.lastPointerX = -1;
+                    app.lastPointerY = -1;
+                    app.hoveredNode = NodeId.init;
+                    if (prevRole == SurfaceRole.windowCloseHover)
+                        app.requestRebuild();
+                }
+                invalidate();
+                syncAnimTimer();
             }
             return 0;
         case WM_LBUTTONDOWN:
@@ -2393,12 +2471,18 @@ final class Win32HostWindow : IWin32Handler
         case WM_TIMER:
             if (wp == TIMER_ANIM)
             {
+                const animActive = app.anims.hasActive();
                 if (app.tickAnimations() || app.hasActiveAnimations())
+                {
+                    if (animActive)
+                        app.requestRebuild();
                     invalidate();
+                }
                 else
                 {
-                    if (app.needsRebuild)
-                        invalidate();
+                    if (animActive || app.needsRebuild)
+                        app.requestRebuild();
+                    invalidate();
                     KillTimer(hwnd, TIMER_ANIM);
                     animTimerActive = false;
                 }
@@ -2469,6 +2553,7 @@ final class StickyHostWindow : IWin32Handler
     float scale = 1.0f;
     float lastX = -1, lastY = -1;
     bool buttonHeld;
+    bool trackingMouseLeave;
     int dispatchDepth;
     ulong lastFrameTick;
     bool animTimerActive;

@@ -7,8 +7,10 @@ import std.format : format;
 import std.string : strip;
 import dew;
 import dui;
+import dui.anim;
 import dui.color_picker : ColorSwatchSquare, contrastTextFor, resolveStickyThemeColor;
 import dui.icons_lucide;
+import dui.segmented_group : CompoundModeToggle, CompoundToggleStyle, SegmentItem;
 import notorious.model;
 import notorious.store;
 import notorious.ui_kit;
@@ -37,6 +39,8 @@ struct CatalogState
     SidebarFilter filterMode = SidebarFilter.all;
     string activeFolder = "Inbox";
     string selectedId;
+    size_t[string] prevListIndex;
+    string prevListContext;
     void delegate(string id) @safe onOpen;
     void delegate() @safe onNew;
     void delegate() @safe onNewChecklist;
@@ -175,44 +179,8 @@ private Widget catalogCreateButton(const(char)[] label, const(IconGlyph)* icon, 
         role, variant != ButtonVariant.accent, 6f);
 }
 
-private static immutable IconGlyph iconRadioOn = IconGlyph("radio-on", 24f, [
-    IconLayer(IconColorSlot.accent, false, 2.0f, true, ColorRgba.init, [
-        IconPrim.circle(12f, 12f, 8.5f),
-    ]),
-    IconLayer(IconColorSlot.accent, true, 0f, true, ColorRgba.init, [
-        IconPrim.circle(12f, 12f, 4.2f),
-    ]),
-]);
-
-private static immutable IconGlyph iconRadioOff = IconGlyph("radio-off", 24f, [
-    IconLayer(IconColorSlot.muted, false, 1.8f, true, ColorRgba.init, [
-        IconPrim.circle(12f, 12f, 8.5f),
-    ]),
-]);
-
-private Widget viewModeRadioHalf(const(IconGlyph)* icon, const(char)[] label, bool selected, ClickHandler onClick) @safe
-{
-    return hintSurface(
-        HStack(
-            VectorIcon(selected ? &iconRadioOn : &iconRadioOff, 13),
-            Icon(icon, 13).width(13).height(13),
-            Label(label, selected ? LabelStyle.headline : LabelStyle.secondary)
-        )
-            .spacing(5)
-            .paddingXY(8, 4)
-            .height(24)
-            .flexGrow(1)
-            .alignItems(AlignItems.Center)
-            .justifyContent(JustifyContent.Center)
-            .focusable(true)
-            .touchFriendly(true)
-            .cursor(CursorShape.Pointer)
-            .onClick(onClick),
-        selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 4f);
-}
-
 /// Middle catalog list/grid column: consolidated + Note / + Checklist / + Sticky, search, fixed List/Grid toggle bar, and scrollable notes.
-Widget buildCatalog(ref CatalogState st, bool isDark = false) @trusted
+Widget buildCatalog(ref CatalogState st, bool isDark = false, AnimationRegistry* anims = null) @trusted
 {
     auto stp = &st;
     auto notes = filteredCatalogNotes(st);
@@ -236,20 +204,49 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false) @trusted
 
     rows ~= FieldBox(st.search, "Search notes & checklists…", 32);
 
-    // Fixed-width thin List / Grid toggle bar right under search (does not jump width on toggle)
-    rows ~= hintSurface(
-        HStack(
-            viewModeRadioHalf(lucideList(), "List", st.viewMode.value == 0, () @safe { stp.viewMode = 0; }),
-            Separator(true),
-            viewModeRadioHalf(lucideLayoutGrid(), "Grid", st.viewMode.value == 1, () @safe { stp.viewMode = 1; }),
-        ).spacing(0).padding(2).height(28).width(Length.percent(100)).alignItems(AlignItems.Center),
-        SurfaceRole.muted, true, 6f);
+    CompoundToggleStyle viewToggleStyle;
+    viewToggleStyle.uniformWidth = true;
+    viewToggleStyle.minSegmentWidth = 96f;
+    viewToggleStyle.height = 28f;
+    viewToggleStyle.iconSize = 13f;
+    viewToggleStyle.fontSize = 12f;
+    rows ~= HStack(
+        Spacer(),
+        CompoundModeToggle(
+            "catalog-view-mode",
+            [
+                SegmentItem("List", lucideList(), true),
+                SegmentItem("Grid", lucideLayoutGrid(), true),
+            ],
+            st.viewMode.value == 1 ? 1 : 0,
+            (size_t idx) @safe { stp.viewMode = idx == 1 ? 1 : 0; },
+            viewToggleStyle),
+        Spacer()
+    ).width(Length.percent(100)).alignItems(AlignItems.Center);
 
     if (st.viewMode.value == 0)
     {
+        const curContext = format("%s|%s|%s", cast(ubyte) st.filterMode, st.activeFolder, st.search.value);
+        const canAnimate = anims !is null && st.prevListContext == curContext && st.prevListIndex.length > 0;
+        enum float estRowPitch = 46f;
+
         Widget[] listKids;
-        foreach (n; notes)
+        foreach (i, n; notes)
         {
+            if (canAnimate)
+            {
+                if (auto oldIdx = n.id in st.prevListIndex)
+                {
+                    if (*oldIdx != i)
+                    {
+                        const float deltaY = (cast(float) *oldIdx - cast(float) i) * estRowPitch;
+                        const animKey = "cat-sort:" ~ n.id;
+                        anims.setImmediate(animKey, deltaY);
+                        anims.animateTo(animKey, 0.0f, 220f, deltaY);
+                    }
+                }
+            }
+
             const sel = n.id == st.selectedId;
             const dotColor = resolveStickyThemeColor(n.background, isDark);
             string metaLine = n.folder.length ? n.folder : "Inbox";
@@ -268,14 +265,28 @@ Widget buildCatalog(ref CatalogState st, bool isDark = false) @trusted
                 ).spacing(2).flexGrow(1).alignItems(AlignItems.Stretch)
             ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
 
-            listKids ~= ClickRow(card, sel, makeNoteOpenClick(stp, n.id));
+            auto rowW = ClickRow(card, sel, makeNoteOpenClick(stp, n.id));
+            if (anims !is null)
+            {
+                const float offsetY = anims.get("cat-sort:" ~ n.id, 0.0f);
+                if (offsetY > 0.25f || offsetY < -0.25f)
+                    rowW = rowW.translate(0f, offsetY);
+            }
+            listKids ~= rowW;
         }
+        size_t[string] nextIndex;
+        foreach (i, n; notes)
+            nextIndex[n.id] = i;
+        st.prevListIndex = nextIndex;
+        st.prevListContext = curContext;
+
         if (!listKids.length)
             listKids ~= Label("No notes in this view.", LabelStyle.secondary);
         rows ~= ScrollArea_("catalog-list", LongCol(listKids, 4));
     }
     else
     {
+        st.prevListContext = "";
         Widget[] gridRows;
         Widget[] pair;
         foreach (n; notes)

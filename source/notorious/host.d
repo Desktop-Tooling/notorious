@@ -10,11 +10,13 @@ import dew;
 import dew.inspect : auditLayout, LayoutIssueKind;
 import dui;
 import dui.color_picker;
+import dui.controls;
 import dui.deep_link : DeepLinkController;
 import dui.font_size_picker;
 import dui.icons_lucide;
 import dui.mode_toggle : ModeOption, ModeThroggle;
 import dui.scrollbar : ScrollbarStyle;
+import dui.segmented_group : CompoundModeToggle, SegmentItem;
 import dui.split_button;
 import dui.split_pane;
 import dui.updates_diagnostics;
@@ -60,8 +62,12 @@ struct AppSession
     State!float sidebarWidth = State!float(180f);
     State!float catalogWidth = State!float(264f);
     NodeId hideCloseBtnId;
+    float[4] closeBtnRect = [0f, 0f, 0f, 0f];
     bool isDark;
     void delegate() @safe onHideMain;
+    void delegate() @safe onMinimize;
+    void delegate() @safe onMaximizeRestore;
+    bool delegate() @safe isMaximized;
     void delegate(NoteDoc) @safe onOpenSticky;
     void delegate(bool dark) @safe onThemeChanged;
 }
@@ -347,62 +353,84 @@ private Widget renderUpdatesPane(ref AppSession s, ref DuiApp app) @trusted
     acts.onOpenLogsFolder = () @trusted { ess.openLogsFolder(); };
 
     auto appearanceCard = Card(
-        Label("Scrollbar & Typography", LabelStyle.headline),
-        HStack(
-            Label("Scrollbar Mode:", LabelStyle.secondary),
-            StyledButton("Proximity Expand",
-                s.settings.scrollbarStyle != "macos" ? ButtonVariant.accent : ButtonVariant.bordered,
-                () @trusted {
-                    sp.settings.scrollbarStyle = "proximity";
-                    ap.scrollbars.style = ScrollbarStyle.proximityExpand;
+        Label("Appearance & Typography", LabelStyle.title3),
+        SettingRow(
+            "Theme",
+            "Switch between light and dark surfaces",
+            CompoundModeToggle(
+                "settings-theme",
+                [
+                    SegmentItem("Light", lucideSun(), true),
+                    SegmentItem("Dark", lucideMoon(), true),
+                ],
+                s.isDark ? 1 : 0,
+                (size_t idx) @trusted {
+                    const nextDark = idx == 1;
+                    if (nextDark == sp.isDark)
+                        return;
+                    sp.isDark = nextDark;
+                    sp.settings.hasThemeOverride = true;
+                    sp.settings.isDark = nextDark;
+                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                    ap.theme.setMode(nextDark ? ThemeMode.dark : ThemeMode.light);
+                    if (sp.onThemeChanged !is null)
+                        sp.onThemeChanged(nextDark);
+                    ap.requestRebuild();
+                })),
+        SettingRow(
+            "Scrollbar Mode",
+            s.settings.scrollbarStyle == "macos"
+                ? "Overlay bars fade in only while scrolling."
+                : "Thin bars widen smoothly as the pointer approaches.",
+            CompoundModeToggle(
+                "settings-scrollbar",
+                [
+                    SegmentItem("Proximity Expand", null, true),
+                    SegmentItem("macOS Overlay", null, true),
+                ],
+                s.settings.scrollbarStyle == "macos" ? 1 : 0,
+                (size_t idx) @trusted {
+                    const bool isMac = idx == 1;
+                    sp.settings.scrollbarStyle = isMac ? "macos" : "proximity";
+                    ap.scrollbars.style = isMac ? ScrollbarStyle.macOsOverlay : ScrollbarStyle.proximityExpand;
                     saveNotoriousSettings(sp.store.rootDir, sp.settings);
                     ap.requestRebuild();
-                }),
-            StyledButton("macOS Auto-Hide Overlay",
-                s.settings.scrollbarStyle == "macos" ? ButtonVariant.accent : ButtonVariant.bordered,
-                () @trusted {
-                    sp.settings.scrollbarStyle = "macos";
-                    ap.scrollbars.style = ScrollbarStyle.macOsOverlay;
-                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
-                    ap.requestRebuild();
-                }),
-        ).spacing(8).flexWrap(FlexWrap.Wrap).width(Length.percent(100)).alignItems(AlignItems.Center),
-        Label(format("Default Editor Font Size: %s pt · Bundled Sans: Google Sans", s.settings.fontSize), LabelStyle.caption),
+                })),
+        SettingRow(
+            "Default Editor Font Size",
+            "Bundled UI & Editor Sans: Google Sans",
+            NumericUpDown(s.settings.fontSize, 8, 72, 1, (int nextSz) @trusted {
+                sp.settings.fontSize = nextSz;
+                sp.editor.fontSize = nextSz;
+                if (sp.editor.fontSizePicker !is null)
+                    sp.editor.fontSizePicker.customSizeInput = to!string(nextSz);
+                saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                ap.requestRebuild();
+            }, " pt")),
     );
 
     auto stickyTaskbarCard = settingAnchor(s.deepLink, "settings.sticky_taskbar", Card(
         Label("Pop-up Sticky Notes Taskbar", LabelStyle.title3),
         Label("Choose how floating Sticky Note windows appear in the Windows taskbar so you can summon them from behind other apps.", LabelStyle.secondary).wrap(true),
-        HStack(
-            StyledButton("Composite Per-Screen (Default)",
-                s.settings.stickyTaskbarMode != "individual" ? ButtonVariant.accent : ButtonVariant.bordered,
-                () @trusted {
-                    sp.settings.stickyTaskbarMode = "per-screen";
-                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
-                    version (Windows)
-                    {
-                        import notorious.win32_host : setStickyTaskbarMode;
-                        setStickyTaskbarMode("per-screen");
-                    }
-                    ap.requestRebuild();
-                }, false, s.settings.stickyTaskbarMode != "individual"),
-            StyledButton("Individual Window per Note",
-                s.settings.stickyTaskbarMode == "individual" ? ButtonVariant.accent : ButtonVariant.bordered,
-                () @trusted {
-                    sp.settings.stickyTaskbarMode = "individual";
-                    saveNotoriousSettings(sp.store.rootDir, sp.settings);
-                    version (Windows)
-                    {
-                        import notorious.win32_host : setStickyTaskbarMode;
-                        setStickyTaskbarMode("individual");
-                    }
-                    ap.requestRebuild();
-                }, false, s.settings.stickyTaskbarMode == "individual"),
-        ).spacing(8).flexWrap(FlexWrap.Wrap).width(Length.percent(100)).alignItems(AlignItems.Center),
-        Label(s.settings.stickyTaskbarMode == "individual"
-            ? "Each open sticky note displays its own taskbar button and icon."
-            : "One grouped taskbar entry per monitor brings every sticky on that display forward together.",
-            LabelStyle.caption).wrap(true),
+        RadioGroup(
+            [
+                RadioOption("Composite Per-Screen (Default)",
+                    "One grouped taskbar entry per monitor brings every sticky on that display forward together."),
+                RadioOption("Individual Window per Note",
+                    "Each open sticky note displays its own taskbar button and icon."),
+            ],
+            s.settings.stickyTaskbarMode == "individual" ? 1 : 0,
+            (size_t idx) @trusted {
+                const nextMode = idx == 1 ? "individual" : "per-screen";
+                sp.settings.stickyTaskbarMode = nextMode;
+                saveNotoriousSettings(sp.store.rootDir, sp.settings);
+                version (Windows)
+                {
+                    import notorious.win32_host : setStickyTaskbarMode;
+                    setStickyTaskbarMode(nextMode);
+                }
+                ap.requestRebuild();
+            }),
     ));
 
     RenderPolicy curPolicy;
@@ -442,7 +470,12 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
     auto sp = &s;
     auto ap = &app;
 
-    const closeHovered = s.hideCloseBtnId.valid && app.hoveredNode == s.hideCloseBtnId;
+    const bool ptrInClose = app.lastPointerX >= s.closeBtnRect[0]
+        && app.lastPointerX <= s.closeBtnRect[0] + s.closeBtnRect[2]
+        && app.lastPointerY >= s.closeBtnRect[1]
+        && app.lastPointerY <= s.closeBtnRect[1] + s.closeBtnRect[3]
+        && s.closeBtnRect[2] > 0f;
+    const closeHovered = ptrInClose || (s.hideCloseBtnId.valid && app.hoveredNode == s.hideCloseBtnId);
     auto closeBtn = SoftCloseButton(
         () @safe {
             if (sp.onHideMain !is null)
@@ -450,10 +483,28 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         },
         &app.anims,
         closeHovered,
-        28f,
-        14f,
-        "main-soft-close");
+        30f,
+        13f,
+        "main-soft-close")
+        .hitTestRole(HitTestRole.closeButton);
+    hintPostPaint(closeBtn, (ref DisplayList list, const ref ThemeTokens tokens, float x, float y, float w, float h) @trusted {
+        sp.closeBtnRect = [x, y, w, h];
+    });
     s.hideCloseBtnId = closeBtn.id;
+
+    const bool isMax = s.isMaximized !is null && s.isMaximized();
+    auto minBtn = VectorIconButton(&iconWinMinimize, () @safe {
+        if (sp.onMinimize !is null)
+            sp.onMinimize();
+    }, ButtonVariant.plain, false, 30f, 13f, SurfaceRole.listRow)
+        .hitTestRole(HitTestRole.minimizeButton)
+        .cursor(CursorShape.Pointer);
+    auto maxBtn = VectorIconButton(isMax ? &iconWinRestore : &iconWinMaximize, () @safe {
+        if (sp.onMaximizeRestore !is null)
+            sp.onMaximizeRestore();
+    }, ButtonVariant.plain, false, 30f, 13f, SurfaceRole.listRow)
+        .hitTestRole(HitTestRole.maximizeButton)
+        .cursor(CursorShape.Pointer);
 
     // Centered top bar mode slider-throggle: Classic | Grid | Canvas
     auto modeOptions = [
@@ -493,6 +544,9 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
                     sp.onThemeChanged(sp.isDark);
                 ap.requestRebuild();
             }),
+            Container().width(4).height(1),
+            minBtn,
+            maxBtn,
             closeBtn,
         )
             .spacing(6)
@@ -558,7 +612,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         case WorkspaceMode.classic:
             if (vw >= 900f)
             {
-                auto mid = VStack(buildCatalog(s.catalog, s.isDark))
+                auto mid = VStack(buildCatalog(s.catalog, s.isDark, &app.anims))
                     .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
                 auto ed = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
                         openColorOverlay, openCopyOverlay, openFontOverlay))
@@ -588,7 +642,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         }
         break;
     case Screen.catalog:
-        mainPane = VStack(buildCatalog(s.catalog, s.isDark))
+        mainPane = VStack(buildCatalog(s.catalog, s.isDark, &app.anims))
             .flexGrow(1).height(Length.percent(100)).alignItems(AlignItems.Stretch);
         break;
     case Screen.editor:
@@ -1001,6 +1055,9 @@ version (NotoriousWindowed)
                 win.invalidate();
             };
             session.onHideMain = () @trusted { win.hideMainToTray(); };
+            session.onMinimize = () @trusted { win.minimizeWindow(); };
+            session.onMaximizeRestore = () @trusted { win.toggleMaximize(); };
+            session.isMaximized = () @trusted { return win.isMaximized(); };
             session.onOpenSticky = (NoteDoc doc) @trusted {
                 openOrFocusStickyWindow(
                     sp.store, doc,
@@ -1165,11 +1222,15 @@ int runWin32Verify() @trusted
     app.theme.reset(ThemeMode.dark);
 
     auto win = new Win32HostWindow(&app);
+    session.onMinimize = () @trusted { win.minimizeWindow(); };
+    session.onMaximizeRestore = () @trusted { win.toggleMaximize(); };
+    session.isMaximized = () @trusted { return win.isMaximized(); };
     if (!win.create("Notorious Verify", 1180, 760, false))
     {
         stderr.writeln("FAIL: Win32HostWindow.create failed");
         return 1;
     }
+    win.cloakForTest();
     scope (exit)
         win.destroyForTest();
 
@@ -1479,6 +1540,54 @@ int runWin32Verify() @trusted
             "12. External WM_CAPTURECHANGED cancels drag cleanly & subsequent clicks work");
     }
 
+    // 13. Top bar Minimize, Maximize/Restore, and Close buttons hit-test as HTCLIENT
+    {
+        float minX, minY, maxX, maxY, clsX, clsY;
+        const foundMin = findIconNode("win-min", minX, minY, 0f, 44f);
+        const foundMax = findIconNode("win-max", maxX, maxY, 0f, 44f);
+        const foundCls = findIconNode("x", clsX, clsY, 0f, 44f, 900f);
+        check(foundMin && foundMax && foundCls, "13a. Locate min/max/close buttons in top bar");
+        if (foundMin && foundMax && foundCls)
+        {
+            const eff = win.effectiveScale();
+            foreach (pair; [[minX, minY], [maxX, maxY], [clsX, clsY]])
+            {
+                POINT spt = POINT(cast(int)(pair[0] * eff), cast(int)(pair[1] * eff));
+                ClientToScreen(win.hwnd, &spt);
+                check(SendMessageW(win.hwnd, WM_NCHITTEST_, 0, packLP(spt.x, spt.y)) == HTCLIENT_,
+                    "13b. Caption button resolves to HTCLIENT");
+            }
+
+            // 14. Hovering Close (X) button paints red background and WM_MOUSELEAVE clears hover
+            const cx = cast(int)(clsX * eff);
+            const cy = cast(int)(clsY * eff);
+            SendMessageW(win.hwnd, WM_MOUSEMOVE, 0, packLP(cx, cy));
+            win.renderFrameForTest();
+            bool sawRedHover = false;
+            foreach (ref cmd; app.dew.list.cmds)
+            {
+                if (cmd.op == DrawOp.FillRoundedRect && cmd.color.r >= 200 && cmd.color.g <= 60 && cmd.color.b <= 60 && cmd.color.a > 0)
+                    sawRedHover = true;
+            }
+            check(sawRedHover, "14a. Hovering Close (X) emits red background");
+            SendMessageW(win.hwnd, 0x02A3 /* WM_MOUSELEAVE */, 0, 0);
+            win.renderFrameForTest();
+            check(win.lastX < 0 && !app.hoveredNode.valid, "14b. WM_MOUSELEAVE clears Close hover");
+
+            // 15. Maximize -> IsZoomed, Restore -> !IsZoomed
+            bool zoomed = false, restored = false;
+            realClick(maxX, maxY, "Maximize button");
+            zoomed = IsZoomed(win.hwnd) != 0;
+            float rx, ry;
+            if (findIconNode("win-restore", rx, ry, 0f, 44f))
+            {
+                realClick(rx, ry, "Restore button");
+                restored = IsZoomed(win.hwnd) == 0;
+            }
+            check(zoomed && restored, "15. Top-bar Maximize & Restore toggle window zoom");
+        }
+    }
+
     writeln("Win32 HWND verification summary: ", failures, " failure(s)");
     return failures == 0 ? 0 : 1;
 }
@@ -1667,4 +1776,22 @@ unittest
     syncToDoc(session.editor);
     assert(session.editor.doc.canvasTexts[0].text == "Edited directly in Canvas");
     assert(session.editor.doc.bodyText.canFind("Edited directly in Canvas"));
+
+    // Classic list re-sort activates cat-sort animation when a non-top note is pinned
+    foreach (d; store.listAll())
+    {
+        if (d.pinned)
+        {
+            d.pinned = false;
+            store.save(d);
+        }
+    }
+    syncLayout();
+    auto beforePinList = store.listAll();
+    assert(beforePinList.length >= 2);
+    auto moveNote = beforePinList[$ - 1];
+    moveNote.pinned = true;
+    store.save(moveNote);
+    syncLayout();
+    assert(app.anims.hasActive());
 }
