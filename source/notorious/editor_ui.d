@@ -507,10 +507,15 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
     else if (st.doc.mode == NoteMode.canvas)
         modeIdx = 2;
 
+    SegmentedGroupStyle segStyle;
+    segStyle.itemPaddingX = 7f;
+    segStyle.segmentGap = 2f;
+    segStyle.fontSize = 12.0f;
+
     auto modeGroup = SegmentedButtonGroup(
         "editor-mode",
         [
-            SegmentItem("Plain", lucideTextAlignStart(), true),
+            SegmentItem("Plain", lucideType(), true),
             SegmentItem("Doc", lucideFileText(), true),
             SegmentItem("Canvas", lucidePaintbrush(), true),
         ],
@@ -525,7 +530,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
             else
                 switchToCanvas(*stp);
         },
-        SegmentedGroupStyle.init,
+        segStyle,
         anims);
 
     auto checklistSlider = ModeToggleSlider(
@@ -580,7 +585,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         copySplit,
         popOutBtn,
         delBtn,
-    ).spacing(8).alignItems(AlignItems.Center).width(Length.percent(100));
+    ).spacing(5).alignItems(AlignItems.Center).width(Length.percent(100));
 
     // Row 3: Standard Lucide WYSIWYG toolbar + compound [A- | 14 pt ▾ | A+] FontSizeControl
     if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist)

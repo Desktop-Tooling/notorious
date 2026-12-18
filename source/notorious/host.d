@@ -57,8 +57,8 @@ struct AppSession
     State!bool updVerboseLogs = State!bool(false);
     State!string updFeedback = State!string("");
     State!int tick = State!int(0);
-    State!float sidebarWidth = State!float(196f);
-    State!float catalogWidth = State!float(296f);
+    State!float sidebarWidth = State!float(180f);
+    State!float catalogWidth = State!float(264f);
     NodeId hideCloseBtnId;
     bool isDark;
     void delegate() @safe onHideMain;
@@ -1117,6 +1117,376 @@ version (NotoriousWindowed)
     }
 }
 
+version (Windows)
+int runWin32Verify() @trusted
+{
+    import core.sys.windows.windows;
+    import std.algorithm : canFind;
+    import std.file : exists, rmdirRecurse;
+    import notorious.win32_host : Win32HostWindow, systemPrefersDark, WM_NCHITTEST_, HTCLIENT_, WM_CAPTURECHANGED_;
+
+    auto store = openIsolatedAuditStore("win32-verify");
+    scope (exit)
+        () @trusted {
+            try
+            {
+                if (exists(store.rootDir))
+                    rmdirRecurse(store.rootDir);
+            }
+            catch (Exception)
+            {
+            }
+        }();
+
+    auto secondNote = newNote("Second Note", "Inbox", false);
+    secondNote.bodyText = "Second body\n\nSecond paragraph";
+    secondNote.tableX = 140f;
+    secondNote.tableY = 95f;
+    secondNote.tableZ = 2;
+    store.save(secondNote);
+
+    auto thirdNote = newNote("Third Note", "Inbox", false);
+    thirdNote.bodyText = "Third body line";
+    thirdNote.tableX = 240f;
+    thirdNote.tableY = 145f;
+    thirdNote.tableZ = 3;
+    store.save(thirdNote);
+
+    AppSession session;
+    session.store = store;
+    session.isDark = true;
+    wireCatalog(session);
+
+    DuiApp app;
+    bindAllSession(app, session);
+    auto sp = &session;
+    auto ap = &app;
+    app.init((ref UiBuilder ui) @trusted { return buildRoot(*sp, *ap); }, null);
+    app.theme.reset(ThemeMode.dark);
+
+    auto win = new Win32HostWindow(&app);
+    if (!win.create("Notorious Verify", 1180, 760, false))
+    {
+        stderr.writeln("FAIL: Win32HostWindow.create failed");
+        return 1;
+    }
+    scope (exit)
+        win.destroyForTest();
+
+    // Deterministically simulate synchronous Windows WM_CAPTURECHANGED during ReleaseCapture() on every click.
+    win.onAfterReleaseCaptureHook = () @trusted {
+        if (win.hwnd !is null)
+            SendMessageW(win.hwnd, WM_CAPTURECHANGED_, 0, 0);
+    };
+    win.renderFrameForTest();
+
+    static LPARAM packLP(int px, int py) @safe @nogc pure nothrow
+    {
+        return cast(LPARAM)(((py & 0xFFFF) << 16) | (px & 0xFFFF));
+    }
+
+    int failures = 0;
+    bool check(bool cond, string label) @trusted
+    {
+        if (cond)
+        {
+            writeln("ok    ", label);
+            return true;
+        }
+        failures++;
+        stderr.writeln("FAIL  ", label);
+        return false;
+    }
+
+    void realClick(float lx, float ly, string desc) @trusted
+    {
+        const eff = win.effectiveScale();
+        const cx = cast(int)(lx * eff);
+        const cy = cast(int)(ly * eff);
+        POINT spt = POINT(cx, cy);
+        ClientToScreen(win.hwnd, &spt);
+        const ht = SendMessageW(win.hwnd, WM_NCHITTEST_, 0, packLP(spt.x, spt.y));
+        if (ht != HTCLIENT_)
+        {
+            failures++;
+            stderr.writeln("FAIL  WM_NCHITTEST returned ", ht, " instead of HTCLIENT for ", desc, " (", lx, ",", ly, ")");
+        }
+        SendMessageW(win.hwnd, WM_MOUSEMOVE, 0, packLP(cx, cy));
+        SendMessageW(win.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, packLP(cx, cy));
+        SendMessageW(win.hwnd, WM_MOUSEMOVE, MK_LBUTTON, packLP(cx + 1, cy + 1));
+        SendMessageW(win.hwnd, WM_LBUTTONUP, 0, packLP(cx + 1, cy + 1));
+        win.renderFrameForTest();
+    }
+
+    bool findTextNode(string label, out float cx, out float cy, float minY = -1f, float maxY = 10000f, float maxX = 10000f) @trusted
+    {
+        foreach (ref n; app.dew.ui.store.nodes)
+        {
+            if ((n.kind == NodeKind.Text || n.kind == NodeKind.Button) && n.text == label
+                && n.y >= minY && n.y <= maxY && n.x <= maxX)
+            {
+                cx = n.x + n.w * 0.5f;
+                cy = n.y + n.h * 0.5f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool findIconNode(string name, out float cx, out float cy, float minY = -1f, float maxY = 10000f, float minX = -1f) @trusted
+    {
+        foreach (ref n; app.dew.ui.store.nodes)
+        {
+            if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == name
+                && n.y >= minY && n.y <= maxY && n.x >= minX)
+            {
+                cx = n.x + n.w * 0.5f;
+                cy = n.y + n.h * 0.5f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    float px = 0f, py = 0f;
+
+    // 1. Top-bar ModeThroggle: Grid -> Canvas -> Classic
+    if (check(findTextNode("Grid", px, py, 0f, 44f), "1a. Locate ModeThroggle Grid"))
+    {
+        realClick(px, py, "ModeThroggle Grid");
+        check(session.workspaceMode == WorkspaceMode.grid, "1a. Top-bar ModeThroggle Grid");
+    }
+
+    if (check(findTextNode("Canvas", px, py, 0f, 44f), "1b. Locate ModeThroggle Canvas"))
+    {
+        realClick(px, py, "ModeThroggle Canvas");
+        check(session.workspaceMode == WorkspaceMode.canvas, "1b. Top-bar ModeThroggle Canvas");
+    }
+
+    if (check(findTextNode("Classic", px, py, 0f, 44f), "1c. Locate ModeThroggle Classic"))
+    {
+        realClick(px, py, "ModeThroggle Classic");
+        check(session.workspaceMode == WorkspaceMode.classic, "1c. Top-bar ModeThroggle Classic");
+    }
+
+    // 2. Top-bar Light/Dark switcher
+    const initDark = session.isDark;
+    if (check(findIconNode("sun", px, py, 0f, 44f) || findIconNode("moon", px, py, 0f, 44f), "2. Locate Light/Dark switcher"))
+    {
+        realClick(px, py, "Light/Dark switcher toggle 1");
+        const toggledOnce = session.isDark != initDark;
+        if (check(findIconNode("sun", px, py, 0f, 44f) || findIconNode("moon", px, py, 0f, 44f), "2b. Locate Light/Dark switcher toggle 2"))
+        {
+            realClick(px, py, "Light/Dark switcher toggle 2");
+            check(toggledOnce && session.isDark == initDark, "2. Top-bar Light/Dark switcher");
+        }
+    }
+
+    // 3. Sidebar Settings -> All Notes
+    if (check(findTextNode("Settings", px, py), "3a. Locate Sidebar Settings"))
+    {
+        realClick(px, py, "Sidebar Settings");
+        const enteredSettings = session.screen == Screen.settings;
+        if (check(findTextNode("All Notes", px, py), "3b. Locate Sidebar All Notes"))
+        {
+            realClick(px, py, "Sidebar All Notes");
+            check(enteredSettings && session.screen == Screen.workspace, "3. Sidebar Settings & All Notes");
+        }
+    }
+
+    // 4. Notes list click loads another note without changing updatedIso
+    const prevNoteId = session.editor.doc.id;
+    NoteDoc targetDoc;
+    foreach (ref candidate; store.listAll())
+    {
+        if (candidate.id != prevNoteId)
+        {
+            targetDoc = candidate;
+            break;
+        }
+    }
+    if (check(targetDoc.id.length > 0 && findTextNode(targetDoc.title, px, py, 44f, 10000f, 520f), "4. Locate catalog target note"))
+    {
+        const targetIso = targetDoc.updatedIso;
+        realClick(px, py, "Catalog target note");
+        const switchedId = session.editor.doc.id;
+        const afterLoad = store.load(targetDoc.id);
+        check(switchedId == targetDoc.id && switchedId != prevNoteId && afterLoad.updatedIso == targetIso,
+            "4. Notes list click opens note without mutating updatedIso");
+    }
+
+    // 5. Editor Pin icon button
+    const prevPinned = session.editor.doc.pinned;
+    if (check(findIconNode("pin", px, py, 44f, 10000f, 400f) || findIconNode("pin-off", px, py, 44f, 10000f, 400f), "5. Locate Pin button"))
+    {
+        realClick(px, py, "Editor Pin button");
+        check(session.editor.doc.pinned != prevPinned, "5. Editor Pin button");
+    }
+
+    // 6. Editor Plain | Doc | Canvas segmented buttons
+    bool isDoc, isCanvas, isPlain;
+    if (check(findTextNode("Doc", px, py, 44f), "6a. Locate Doc mode button"))
+    {
+        realClick(px, py, "Editor Mode Doc");
+        isDoc = session.editor.doc.mode == NoteMode.doc;
+    }
+    if (check(findTextNode("Canvas", px, py, 44f), "6b. Locate Canvas mode button"))
+    {
+        realClick(px, py, "Editor Mode Canvas");
+        isCanvas = session.editor.doc.mode == NoteMode.canvas;
+    }
+    if (check(findTextNode("Plain", px, py, 44f), "6c. Locate Plain mode button"))
+    {
+        realClick(px, py, "Editor Mode Plain");
+        isPlain = session.editor.doc.mode == NoteMode.text;
+    }
+    check(isDoc && isCanvas && isPlain, "6. Editor Plain | Doc | Canvas segmented group");
+
+    // 7. ColorPickerTrigger -> opens color-picker -> swatch click updates background & closes overlay
+    const beforeBg = session.editor.doc.background;
+    if (check(findIconNode("chevron-down", px, py, 44f, 130f, 400f), "7a. Locate ColorPickerTrigger"))
+    {
+        realClick(px, py, "ColorPickerTrigger");
+        const openedPicker = app.overlays.activeId == "color-picker";
+        bool foundSwatch = false;
+        int swatchSeen = 0;
+        foreach (ref n; app.overlays.overlayBuilder.store.nodes)
+        {
+            if (n.onClick !is null && n.w >= 25f && n.w <= 27f && n.h >= 25f && n.h <= 27f)
+            {
+                swatchSeen++;
+                if (swatchSeen == 2)
+                {
+                    px = n.x + n.w * 0.5f;
+                    py = n.y + n.h * 0.5f;
+                    foundSwatch = true;
+                    break;
+                }
+            }
+        }
+        if (check(foundSwatch, "7b. Locate color swatch in overlay"))
+        {
+            realClick(px, py, "Color swatch Sky");
+            const pickedColor = session.editor.doc.background != beforeBg && !app.overlays.isOpen();
+            check(openedPicker && pickedColor, "7. ColorPickerTrigger & swatch selection");
+        }
+    }
+
+    // 8. Copy SplitButton dropdown -> opens copy-menu -> outside click closes
+    if (check(findIconNode("ellipsis-vertical", px, py, 44f, 130f, 400f), "8. Locate Copy SplitButton"))
+    {
+        realClick(px, py, "Copy SplitButton");
+        const openedCopy = app.overlays.activeId == "copy-menu";
+        realClick(10f, 700f, "Outside overlay click");
+        check(openedCopy && !app.overlays.isOpen(), "8. Copy SplitButton dropdown & outside dismiss");
+    }
+
+    // 9. FontSizeControl A+
+    const prevFontSz = session.editor.fontSize.value;
+    if (check(findTextNode("A+", px, py, 44f), "9. Locate FontSizeControl A+"))
+    {
+        realClick(px, py, "FontSizeControl A+");
+        check(session.editor.fontSize.value == prevFontSz + 1, "9. FontSizeControl A+");
+    }
+
+    // 10. Focus title TextField via click & WM_CHAR 'X' appends once
+    bool foundTitle = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.TextField && n.focusKey == "editor-title")
+        {
+            px = n.x + n.w * 0.5f;
+            py = n.y + n.h * 0.5f;
+            foundTitle = true;
+            break;
+        }
+    }
+    if (check(foundTitle, "10. Locate editor-title TextField"))
+    {
+        const prevTitle = session.editor.title.value;
+        realClick(px, py, "Focus editor-title");
+        SendMessageW(win.hwnd, WM_CHAR, 'X', 0);
+        win.renderFrameForTest();
+        check(session.editor.title.value == prevTitle ~ "X", "10. Click TextField & WM_CHAR single-char typing");
+    }
+
+    // 11. Canvas board drag via real WM_LBUTTONDOWN -> WM_MOUSEMOVE -> WM_LBUTTONUP
+    if (check(findTextNode("Canvas", px, py, 0f, 44f), "11a. Locate top-bar Canvas button"))
+        realClick(px, py, "Switch to Canvas board");
+    if (check(session.workspaceMode == WorkspaceMode.canvas && session.tableBoard.noteOrderCache.length >= 2, "11b. Canvas board ready"))
+    {
+        const bottomId = session.tableBoard.noteOrderCache[0].id;
+        const ox = session.tableBoard.lastCanvasX + session.tableBoard.panX;
+        const oy = session.tableBoard.lastCanvasY + session.tableBoard.panY;
+        float bx0 = 0f, by0 = 0f;
+        float otherBeforeX = 0f, otherBeforeY = 0f;
+        string otherId;
+        foreach (ref d; session.tableBoard.noteOrderCache)
+        {
+            if (d.id == bottomId)
+            {
+                bx0 = d.tableX;
+                by0 = d.tableY;
+            }
+            else if (!otherId.length)
+            {
+                otherId = d.id;
+                otherBeforeX = d.tableX;
+                otherBeforeY = d.tableY;
+            }
+        }
+        const eff = win.effectiveScale();
+        const dragStartX = ox + bx0 + 18f;
+        const dragStartY = oy + by0 + 48f;
+        const scx = cast(int)(dragStartX * eff);
+        const scy = cast(int)(dragStartY * eff);
+        const ecx = cast(int)((dragStartX + 60f) * eff);
+        const ecy = cast(int)((dragStartY + 40f) * eff);
+        SendMessageW(win.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, packLP(scx, scy));
+        SendMessageW(win.hwnd, WM_MOUSEMOVE, MK_LBUTTON, packLP(ecx, ecy));
+        SendMessageW(win.hwnd, WM_LBUTTONUP, 0, packLP(ecx, ecy));
+        win.renderFrameForTest();
+
+        float bxAfter = 0f, byAfter = 0f, otherAfterX = 0f, otherAfterY = 0f;
+        foreach (ref d; session.tableBoard.noteOrderCache)
+        {
+            if (d.id == bottomId)
+            {
+                bxAfter = d.tableX;
+                byAfter = d.tableY;
+            }
+            else if (d.id == otherId)
+            {
+                otherAfterX = d.tableX;
+                otherAfterY = d.tableY;
+            }
+        }
+        check(session.tableBoard.noteOrderCache[$ - 1].id == bottomId
+            && bxAfter > bx0 + 50f && byAfter > by0 + 30f
+            && otherAfterX == otherBeforeX && otherAfterY == otherBeforeY,
+            "11. Canvas board drag brings card to front & moves only dragged card");
+
+        // 12. External capture steal (WM_CAPTURECHANGED while buttonHeld=true) cancels drag cleanly
+        const stealX = cast(int)((ox + bxAfter + 20f) * eff);
+        const stealY = cast(int)((oy + byAfter + 50f) * eff);
+        SendMessageW(win.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, packLP(stealX, stealY));
+        SendMessageW(win.hwnd, WM_CAPTURECHANGED_, 0, 0);
+        win.renderFrameForTest();
+        const clearedAfterSteal = !win.buttonHeld && !session.tableBoard.dragNoteId.length;
+        if (check(findTextNode("Classic", px, py, 0f, 44f), "12a. Locate Classic button after capture steal"))
+            realClick(px, py, "Post-capture-steal Classic click");
+        check(clearedAfterSteal && session.workspaceMode == WorkspaceMode.classic,
+            "12. External WM_CAPTURECHANGED cancels drag cleanly & subsequent clicks work");
+    }
+
+    writeln("Win32 HWND verification summary: ", failures, " failure(s)");
+    return failures == 0 ? 0 : 1;
+}
+else
+{
+    int runWin32Verify() @safe { return 0; }
+}
+
 version (Windows) unittest
 {
     import notorious.win32_host : acquireNotoriousSingleInstance;
@@ -1130,6 +1500,8 @@ version (Windows) unittest
     auto g3 = acquireNotoriousSingleInstance(null, name, null);
     assert(!g3.alreadyRunning && g3.handle !is null);
     g3.release();
+
+    assert(runWin32Verify() == 0);
 }
 
 unittest

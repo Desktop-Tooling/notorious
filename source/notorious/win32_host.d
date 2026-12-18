@@ -24,7 +24,7 @@ import notorious.sticky_ui;
 import notorious.ui_kit;
 
 private enum UINT WM_NCCALCSIZE_ = 0x0083;
-private enum UINT WM_NCHITTEST_ = 0x0084;
+package enum UINT WM_NCHITTEST_ = 0x0084;
 private enum UINT WM_NCACTIVATE_ = 0x0086;
 private enum UINT WM_ACTIVATE_ = 0x0006;
 private enum UINT WM_SYSCOMMAND_ = 0x0112;
@@ -32,7 +32,7 @@ private enum UINT WM_EXITSIZEMOVE_ = 0x0232;
 private enum UINT WM_RBUTTONUP_ = 0x0205;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
-private enum UINT WM_CAPTURECHANGED_ = 0x0215;
+package enum UINT WM_CAPTURECHANGED_ = 0x0215;
 private enum UINT WM_COPYDATA_ = 0x004A;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT WM_APP_TRAY = WM_APP + 2;
@@ -60,7 +60,7 @@ private enum DWORD FR_PRIVATE_ = 0x10;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
 
-private enum LRESULT HTCLIENT_ = 1;
+package enum LRESULT HTCLIENT_ = 1;
 private enum LRESULT HTCAPTION_ = 2;
 private enum LRESULT HTLEFT_ = 10;
 private enum LRESULT HTRIGHT_ = 11;
@@ -1658,6 +1658,7 @@ final class Win32HostWindow : IWin32Handler
     void delegate() @safe onBeforeHide;
     void delegate() @safe onNewStickyFromTray;
     void delegate(string openId) @trusted onActivateFromSecondInstance;
+    package void delegate() @trusted onAfterReleaseCaptureHook;
 
     this(DuiApp* appPtr) @trusted
     {
@@ -1673,7 +1674,7 @@ final class Win32HostWindow : IWin32Handler
         return scale * z;
     }
 
-    bool create(string title, float logicalW = 1180, float logicalH = 760) @trusted
+    bool create(string title, float logicalW = 1180, float logicalH = 760, bool registerTray = true) @trusted
     {
         auto u32 = LoadLibraryW("user32.dll"w.ptr);
         if (u32 !is null)
@@ -1734,9 +1735,35 @@ final class Win32HostWindow : IWin32Handler
         if (app !is null)
             syncWindowBackground(app.theme.current.colors.windowBackground);
         syncSize();
-        installTrayIcon();
+        if (registerTray)
+            installTrayIcon();
         SetTimer(hwnd, TIMER_TICK, 500, null);
         return true;
+    }
+
+    package void renderFrameForTest() @trusted
+    {
+        if (app is null)
+            return;
+        layoutForInput(false);
+        backend.overlayColor = app.theme.current.colors.tertiaryLabel;
+        backend.overlayScale = effectiveScale();
+        backend.target = null;
+        app.frame(0);
+        hasPaintedOnce = true;
+    }
+
+    package void destroyForTest() @trusted
+    {
+        quitting = false;
+        removeTrayIcon();
+        if (hwnd !is null)
+        {
+            DestroyWindow(hwnd);
+            hwnd = null;
+        }
+        if (gWin32Host is this)
+            gWin32Host = null;
     }
 
     void syncWindowBackground(ColorRgba col) @trusted nothrow
@@ -1879,9 +1906,17 @@ final class Win32HostWindow : IWin32Handler
         }
         POINT cpt = pt;
         ScreenToClient(hwnd, &cpt);
-        layoutForInput();
+        layoutForInput(false);
         const eff = effectiveScale();
-        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, cpt.x / eff, cpt.y / eff);
+        const lx = cpt.x / eff;
+        const ly = cpt.y / eff;
+        if (app.overlays.isOpen() && app.overlays.bounds.valid)
+        {
+            const b = app.overlays.bounds;
+            if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h)
+                return HTCLIENT_;
+        }
+        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, lx, ly);
         if (role == HitTestRole.caption)
             return HTCAPTION_;
         return HTCLIENT_;
@@ -2042,7 +2077,7 @@ final class Win32HostWindow : IWin32Handler
             invalidate();
             syncAnimTimer();
         }
-        else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover || app.needsRebuild || buttonHeld)
+        else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover || app.needsRebuild || buttonHeld || app.overlays.isOpen())
         {
             invalidate();
             syncAnimTimer();
@@ -2240,15 +2275,17 @@ final class Win32HostWindow : IWin32Handler
             }
             return 0;
         case WM_LBUTTONUP:
-            ReleaseCapture();
             buttonHeld = false;
+            ReleaseCapture();
+            if (onAfterReleaseCaptureHook !is null)
+                onAfterReleaseCaptureHook();
             {
                 const eff = effectiveScale();
                 onPointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
             }
             return 0;
         case WM_CAPTURECHANGED_:
-            if (buttonHeld)
+            if (buttonHeld && cast(HWND) lp != hwnd)
             {
                 buttonHeld = false;
                 auto cancelEv = mouseUp(lastX >= 0 ? lastX : 0f, lastY >= 0 ? lastY : 0f);
@@ -2714,9 +2751,17 @@ final class StickyHostWindow : IWin32Handler
 
         POINT cpt = pt;
         ScreenToClient(hwnd, &cpt);
-        layoutForInput();
+        layoutForInput(false);
         const eff = effectiveScale();
-        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, cpt.x / eff, cpt.y / eff);
+        const lx = cpt.x / eff;
+        const ly = cpt.y / eff;
+        if (app.overlays.isOpen() && app.overlays.bounds.valid)
+        {
+            const b = app.overlays.bounds;
+            if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h)
+                return HTCLIENT_;
+        }
+        const role = hitTestWindowRole(app.dew.ui.store, app.dew.root, lx, ly);
         if (role == HitTestRole.caption)
             return HTCAPTION_;
         return HTCLIENT_;
@@ -2805,9 +2850,9 @@ final class StickyHostWindow : IWin32Handler
                 const eff = effectiveScale();
                 lastX = cast(short) LOWORD(lp) / eff;
                 lastY = cast(short) HIWORD(lp) / eff;
-                layoutForInput();
+                layoutForInput(false);
                 app.pointer(mouseMove(lastX, lastY, buttonHeld));
-                if (app.needsRebuild)
+                if (app.needsRebuild || app.overlays.isOpen() || buttonHeld)
                     invalidate();
             }
             return 0;
@@ -2817,7 +2862,7 @@ final class StickyHostWindow : IWin32Handler
             buttonHeld = true;
             {
                 const eff = effectiveScale();
-                layoutForInput();
+                layoutForInput(false);
                 dispatchDepth++;
                 scope (exit)
                     dispatchDepth--;
@@ -2827,16 +2872,27 @@ final class StickyHostWindow : IWin32Handler
             }
             return 0;
         case WM_LBUTTONUP:
-            ReleaseCapture();
             buttonHeld = false;
+            ReleaseCapture();
             {
                 const eff = effectiveScale();
-                layoutForInput();
+                layoutForInput(false);
                 dispatchDepth++;
                 scope (exit)
                     dispatchDepth--;
                 app.pointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
                 saveStickyDocIfDirty(session);
+                invalidate();
+            }
+            return 0;
+        case WM_CAPTURECHANGED_:
+            if (buttonHeld && cast(HWND) lp != hwnd)
+            {
+                buttonHeld = false;
+                layoutForInput(false);
+                auto cancelEv = mouseUp(lastX >= 0 ? lastX : 0f, lastY >= 0 ? lastY : 0f);
+                cancelEv.phase = PointerPhase.Cancel;
+                app.pointer(cancelEv);
                 invalidate();
             }
             return 0;

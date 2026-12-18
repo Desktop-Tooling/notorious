@@ -36,11 +36,13 @@ int main(string[] args)
     bool showVersion;
     bool headlessDemo;
     bool selfTest;
+    bool verifyWin32;
     string dumpShotsDir;
     auto helpInfo = getopt(args,
         "version", "Print version and exit", &showVersion,
         "headless", "Run one SoftwareBackend frame (CI / smoke)", &headlessDemo,
         "self-test", "Run automated UI + layout audit across screens", &selfTest,
+        "verify-win32", "Run real Win32 HWND WndProc click/drag/capture verification", &verifyWin32,
         "dump-shots", "Render offscreen GDI PNG screenshots to directory", &dumpShotsDir);
     if (helpInfo.helpWanted)
     {
@@ -58,6 +60,8 @@ int main(string[] args)
 
     if (selfTest)
         return runSelfTest(store);
+    if (verifyWin32)
+        return runWin32Verify();
     if (dumpShotsDir.length)
         return dumpVisualShots(store, dumpShotsDir);
 

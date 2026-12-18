@@ -12,8 +12,8 @@ struct NotoriousSettings
 {
     int fontSize = 14;
     ColorRgba[] customColors;
-    float sidebarWidth = 196f;
-    float catalogWidth = 296f;
+    float sidebarWidth = 180f;
+    float catalogWidth = 264f;
     float sourceNavWidth = 220f;
     bool hasThemeOverride;
     bool isDark;
