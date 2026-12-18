@@ -2033,7 +2033,7 @@ final class Win32HostWindow : IWin32Handler
         LPCWSTR cur = IDC_ARROW;
         if (lastX >= 0 && lastY >= 0)
         {
-            final switch (app.hoveredCursor(lastX, lastY))
+            switch (app.hoveredCursor(lastX, lastY))
             {
             case CursorShape.Default: cur = IDC_ARROW; break;
             case CursorShape.IBeam: cur = IDC_IBEAM; break;
@@ -2042,6 +2042,7 @@ final class Win32HostWindow : IWin32Handler
             case CursorShape.Grabbing: cur = IDC_HAND; break;
             case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
             case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+            default: cur = IDC_ARROW; break;
             }
         }
         SetCursor(LoadCursorW(null, cur));
@@ -2739,7 +2740,7 @@ final class StickyHostWindow : IWin32Handler
         LPCWSTR cur = IDC_ARROW;
         if (lastX >= 0 && lastY >= 0)
         {
-            final switch (app.hoveredCursor(lastX, lastY))
+            switch (app.hoveredCursor(lastX, lastY))
             {
             case CursorShape.Default: cur = IDC_ARROW; break;
             case CursorShape.IBeam: cur = IDC_IBEAM; break;
@@ -2748,6 +2749,7 @@ final class StickyHostWindow : IWin32Handler
             case CursorShape.Grabbing: cur = IDC_HAND; break;
             case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
             case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+            default: cur = IDC_ARROW; break;
             }
         }
         SetCursor(LoadCursorW(null, cur));
@@ -2915,7 +2917,7 @@ final class StickyHostWindow : IWin32Handler
                 LPCWSTR cur = IDC_ARROW;
                 if (lastX >= 0 && lastY >= 0)
                 {
-                    final switch (app.hoveredCursor(lastX, lastY))
+                    switch (app.hoveredCursor(lastX, lastY))
                     {
                     case CursorShape.Default: cur = IDC_ARROW; break;
                     case CursorShape.IBeam: cur = IDC_IBEAM; break;
@@ -2924,6 +2926,7 @@ final class StickyHostWindow : IWin32Handler
                     case CursorShape.Grabbing: cur = IDC_HAND; break;
                     case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
                     case CursorShape.ResizeNS: cur = IDC_SIZENS; break;
+                    default: cur = IDC_ARROW; break;
                     }
                 }
                 SetCursor(LoadCursorW(null, cur));
