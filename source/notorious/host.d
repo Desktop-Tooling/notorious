@@ -617,7 +617,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
                 auto ed = VStack(buildEditor(s.editor, s.isDark, &app.overlays, &app.anims,
                         openColorOverlay, openCopyOverlay, openFontOverlay))
                     .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
-                mainPane = SplitPane("workspace-catalog-split", mid, ed, s.catalogWidth, false, 220f, 520f,
+                mainPane = SplitPane("workspace-catalog-split", mid, ed, s.catalogWidth, false, 220f, vw < 1140f ? 220f : 520f,
                     (float nw) @trusted {
                         sp.settings.catalogWidth = nw;
                         saveNotoriousSettings(sp.store.rootDir, sp.settings);
@@ -669,7 +669,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         break;
     }
 
-    auto body = SplitPane("workspace-sidebar-split", sidebar, mainPane, s.sidebarWidth, false, 140f, 340f,
+    auto body = SplitPane("workspace-sidebar-split", sidebar, mainPane, s.sidebarWidth, false, 140f, vw < 1140f ? 150f : 340f,
         (float sw) @trusted {
             sp.settings.sidebarWidth = sw;
             saveNotoriousSettings(sp.store.rootDir, sp.settings);
@@ -1794,4 +1794,23 @@ unittest
     store.save(moveNote);
     syncLayout();
     assert(app.anims.hasActive());
+
+    // Compact 1024x768 viewport bounds: Copy SplitButton must remain inside window client rect (< 1018px)
+    app.dew.resize(1024, 768);
+    app.rebuild();
+    fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+    layoutTree(app.dew.ui.store, app.dew.root, 1024, 768);
+    clampScrollAreas(app.dew.ui.store);
+    layoutTree(app.dew.ui.store, app.dew.root, 1024, 768);
+    bool foundCopy1024 = false;
+    foreach (ref n; app.dew.ui.store.nodes)
+    {
+        if (n.kind == NodeKind.Icon && n.icon !is null && n.icon.name == "ellipsis-vertical" && n.y > 44f)
+        {
+            assert(n.x + n.w < 1018f);
+            foundCopy1024 = true;
+            break;
+        }
+    }
+    assert(foundCopy1024);
 }

@@ -508,9 +508,10 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         modeIdx = 2;
 
     SegmentedGroupStyle segStyle;
-    segStyle.itemPaddingX = 7f;
+    segStyle.uniformWidth = false;
+    segStyle.itemPaddingX = 5f;
     segStyle.segmentGap = 2f;
-    segStyle.fontSize = 12.0f;
+    segStyle.fontSize = 11.5f;
 
     auto modeGroup = SegmentedButtonGroup(
         "editor-mode",
@@ -585,7 +586,7 @@ Widget buildEditor(ref EditorState st, bool isDark = false,
         copySplit,
         popOutBtn,
         delBtn,
-    ).spacing(5).alignItems(AlignItems.Center).width(Length.percent(100));
+    ).spacing(4).alignItems(AlignItems.Center).width(Length.percent(100));
 
     // Row 3: Standard Lucide WYSIWYG toolbar + compound [A- | 14 pt ▾ | A+] FontSizeControl
     if (st.doc.mode != NoteMode.canvas && !st.doc.isChecklist)
