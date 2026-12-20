@@ -31,6 +31,7 @@ private enum UINT WM_SYSCOMMAND_ = 0x0112;
 private enum UINT WM_EXITSIZEMOVE_ = 0x0232;
 private enum UINT WM_RBUTTONUP_ = 0x0205;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
+private enum UINT WM_DISPLAYCHANGE_ = 0x007E;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
 package enum UINT WM_CAPTURECHANGED_ = 0x0215;
 private enum UINT WM_COPYDATA_ = 0x004A;
@@ -429,7 +430,10 @@ void loadBundledFonts() @trusted nothrow
             {
                 const p = buildPath(base, fname);
                 if (exists(p))
+                {
                     AddFontResourceExW(p.toUTF16z, FR_PRIVATE_, null);
+                    registerWin32SmoothFontFile(p);
+                }
             }
         }
     }
@@ -1243,9 +1247,32 @@ final class GdiBackend : RenderBackend, ScreenshotBackend
         }
         wchar[4096] buf = void;
         const n = utf8ToUtf16(cmd.text, buf[]);
-        SelectObject(memDc, fontFor(cast(int)(cmd.fontSize + 0.5f), cmd.bold, cmd.fontFamily));
+        const int px = cast(int)(cmd.fontSize + 0.5f);
+        const int tx = cast(int) floor(cmd.x + 0.5f);
+        const int ty = cast(int) floor(cmd.y + 0.5f);
+        if (px >= Win32GdiVariableFontSmoothCutoffPx && gFontSmoothingMode != FontSmoothingMode.aliased)
+        {
+            const fam = cmd.fontFamily.length ? cmd.fontFamily : (gDefaultUiFont.length ? gDefaultUiFont : "Segoe UI");
+            int cx = 0, cy = 0, cw = 0, ch = 0;
+            if (clipDepth > 0)
+            {
+                const cl = clips[clipDepth - 1];
+                cx = cl.x0;
+                cy = cl.y0;
+                cw = cl.x1 - cl.x0;
+                ch = cl.y1 - cl.y0;
+            }
+            if (drawWin32SmoothTextW(memDc, tx, ty, buf[0 .. n], px, fam, cmd.bold,
+                    cmd.color.r, cmd.color.g, cmd.color.b,
+                    gFontSmoothingMode != FontSmoothingMode.grayscale, false, cx, cy, cw, ch))
+            {
+                gdiPending = true;
+                return;
+            }
+        }
+        SelectObject(memDc, fontFor(px, cmd.bold, cmd.fontFamily));
         SetTextColor(memDc, RGB(cmd.color.r, cmd.color.g, cmd.color.b));
-        TextOutW(memDc, cast(int) floor(cmd.x + 0.5f), cast(int) floor(cmd.y + 0.5f), buf.ptr, cast(int) n);
+        TextOutW(memDc, tx, ty, buf.ptr, cast(int) n);
         gdiPending = true;
     }
 
@@ -1668,6 +1695,23 @@ void openOrFocusStickyWindow(ref NoteStore store, NoteDoc doc,
     }
 }
 
+private void syncWindowMonitorResolution(HWND hwnd, DuiApp* app) @trusted nothrow
+{
+    if (hwnd is null || app is null)
+        return;
+    auto mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST_);
+    if (mon is null)
+        return;
+    MONITORINFO_ mi;
+    mi.cbSize = MONITORINFO_.sizeof;
+    if (!GetMonitorInfoW(mon, &mi))
+        return;
+    const int mw = mi.rcMonitor.right - mi.rcMonitor.left;
+    const int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (mw > 0 && mh > 0)
+        app.dew.setDisplayResolution(cast(uint) mw, cast(uint) mh);
+}
+
 final class Win32HostWindow : IWin32Handler
 {
     HWND hwnd;
@@ -1766,6 +1810,7 @@ final class Win32HostWindow : IWin32Handler
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
         scale = dpiFor(hwnd) / 96.0f;
+        syncWindowMonitorResolution(hwnd, app);
         gMeasureScale = effectiveScale();
         backend.overlayScale = effectiveScale();
         backend.overlays = null;
@@ -2323,12 +2368,18 @@ final class Win32HostWindow : IWin32Handler
                 RedrawWindow(hwnd, null, null, RDW_INVALIDATE_ | RDW_UPDATENOW_ | RDW_NOERASE_);
             }
             return 0;
+        case WM_DISPLAYCHANGE_:
+            syncWindowMonitorResolution(hwnd, app);
+            syncSize();
+            invalidate();
+            return 0;
         case WM_DPICHANGED_:
             {
                 scale = HIWORD(wp) / 96.0f;
                 auto r = cast(RECT*) lp;
                 SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top,
                     SWP_NOZORDER | SWP_NOACTIVATE);
+                syncWindowMonitorResolution(hwnd, app);
                 syncSize();
                 invalidate();
             }
@@ -2464,21 +2515,21 @@ final class Win32HostWindow : IWin32Handler
                 {
                     if (wp == VK_OEM_PLUS_ || wp == VK_ADD)
                     {
-                        app.dew.setUserZoom(app.dew.userZoom + 0.1f);
+                        app.dew.zoomIn();
                         syncSize();
                         invalidate();
                         return 0;
                     }
                     if (wp == VK_OEM_MINUS_ || wp == VK_SUBTRACT)
                     {
-                        app.dew.setUserZoom(app.dew.userZoom - 0.1f);
+                        app.dew.zoomOut();
                         syncSize();
                         invalidate();
                         return 0;
                     }
                     if (wp == '0' || wp == VK_NUMPAD0)
                     {
-                        app.dew.setUserZoom(1.0f);
+                        app.dew.resetZoom();
                         syncSize();
                         invalidate();
                         return 0;
@@ -2711,6 +2762,7 @@ final class StickyHostWindow : IWin32Handler
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
         scale = Win32HostWindow.dpiFor(hwnd) / 96.0f;
+        syncWindowMonitorResolution(hwnd, &app);
         app.dew.backend = backend;
         syncSize();
         return true;
@@ -3018,6 +3070,22 @@ final class StickyHostWindow : IWin32Handler
         case WM_EXITSIZEMOVE_:
             syncStickyScreenAnchors();
             return 0;
+        case WM_DISPLAYCHANGE_:
+            syncWindowMonitorResolution(hwnd, &app);
+            syncSize();
+            invalidate();
+            return 0;
+        case WM_DPICHANGED_:
+            {
+                scale = HIWORD(wp) / 96.0f;
+                auto r = cast(RECT*) lp;
+                SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+                syncWindowMonitorResolution(hwnd, &app);
+                syncSize();
+                invalidate();
+            }
+            return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT_)
             {
@@ -3285,4 +3353,49 @@ unittest
     const w2 = gdiTextMeasureWithFont("Zoomed", 16f, false, "Segoe UI");
     setGdiMeasureScale(1.0f);
     assert(w1 > 0 && w2 > 0);
+}
+
+unittest
+{
+    // Verify bundled Google Sans renders smooth (anti-aliased/ClearType) pixels via GdiBackend at px >= 28.
+    loadBundledFonts();
+    auto backend = new GdiBackend();
+    scope (exit) backend.shutdown();
+
+    foreach (px; [28, 48])
+    {
+        DisplayList dl;
+        dl.hasClearColor = true;
+        dl.clearColor = ColorRgba(255, 255, 255, 255);
+        DrawCmd cmd;
+        cmd.op = DrawOp.TextRun;
+        cmd.x = 12f;
+        cmd.y = cast(float)(px + 16);
+        cmd.fontSize = cast(float) px;
+        cmd.fontFamily = "Google Sans";
+        cmd.text = "OagS";
+        cmd.color = ColorRgba(0, 0, 0, 255);
+        dl.cmds ~= cmd;
+
+        backend.present(dl, 320, 96);
+        GdiFlush();
+        assert(backend.bits !is null);
+        size_t partial = 0;
+        size_t dark = 0;
+        foreach (p; backend.bits[0 .. 320 * 96])
+        {
+            const int pr = (p >> 16) & 0xFF;
+            const int pg = (p >> 8) & 0xFF;
+            const int pb = p & 0xFF;
+            if (pr < 255 || pg < 255 || pb < 255)
+            {
+                if (pr == 0 && pg == 0 && pb == 0)
+                    dark++;
+                else
+                    partial++;
+            }
+        }
+        assert(dark > 0, "Expected Google Sans glyph pixels");
+        assert(partial > 0, "Expected smooth anti-aliased/ClearType pixels at px >= 28");
+    }
 }

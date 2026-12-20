@@ -2,6 +2,14 @@
 
 See also the link:https://desktop-tooling.github.io/docs/home/changelog/[Desktop Tooling Docs Hub Changelog].
 
+== 2026-12-20 — Unified 44px top bar, ThemeToggleButton, GDI+ high-zoom text & display zoom bounds (0.6.1)
+
+* Replaced the hand-rolled `42f` top bar with `dui`'s standardized `44px` `WindowTitleBar(WindowChromeMode.rimless, leftKids, [modeThroggle], rightKids, winActs)` using `softClose = true` and `closeNodeIdOut`.
+* Adopted `ThemeToggleButton` and delegated `ClickRow`, `FieldBox`, `LongCol`, and `ButtonWrap` in `notorious.ui_kit` to shared `dui.kit`.
+* Wired `dew.backend.win32_text` (`registerWin32SmoothFontFile` + `drawWin32SmoothTextW`) in `GdiBackend` for `px >= 28` so bundled variable font `Google Sans` stays crisp and smooth at high UI zoom levels.
+* Added `WM_DISPLAYCHANGE` and monitor-resolution syncing (`dew.App.setDisplayResolution`) for main and sticky windows, and switched `Ctrl++`/`Ctrl+-`/`Ctrl+0` to `zoomIn()`/`zoomOut()`/`resetZoom()`.
+* Pinned `dui` (`v0.1.20`) and `dew` (`v0.1.22`).
+
 == 2026-12-18 — ClearType I-beam fix, segmented undo/redo, right-click menus & `+ New` dropdown (0.6.0)
 
 * Fixed typing I-beam / caret progressive misalignment by measuring Win32 ClearType GDI text against a 32-bpp DIB with `GetTextExtentExPointW`, caching raw physical pixel advances divided by live scale, removing synthetic width offsets, and using `floor(x + 0.5f)` baseline rounding.

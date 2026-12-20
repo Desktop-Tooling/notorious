@@ -272,57 +272,5 @@ ThumbRect[] scrollThumbs(ref NodeStore store) @trusted
     return r;
 }
 
-Widget ClickRow(Widget content, bool selected, ClickHandler onClick) @trusted
-{
-    auto row = HStack(content).paddingXY(10, 6).spacing(8).alignItems(AlignItems.Center)
-        .width(Length.percent(100)).focusable().onClick(onClick);
-    return hintSurface(row, selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 6);
-}
-
-Widget FieldBox(ref State!string target, const(char)[] placeholder, float heightPx = 32f,
-    void delegate() @safe onEnter = null, TextEditState explicitState = null, string fieldKey = null) @trusted
-{
-    return hintSurface(
-        boundTextField(target, placeholder, onEnter, explicitState, fieldKey)
-            .width(Length.percent(100))
-            .height(heightPx),
-        SurfaceRole.none, false, 6);
-}
-
-Widget LongCol(Widget[] rows, float spacingPx = 6f) @trusted
-{
-    if (rows.length <= 120)
-        return VStack(rows).spacing(spacingPx).alignItems(AlignItems.Stretch).width(Length.percent(100));
-    Widget[] chunks;
-    for (size_t i = 0; i < rows.length; i += 100)
-    {
-        const end = min(i + 100, rows.length);
-        chunks ~= VStack(rows[i .. end]).spacing(spacingPx).alignItems(AlignItems.Stretch).width(Length.percent(100));
-    }
-    return VStack(chunks).spacing(spacingPx).alignItems(AlignItems.Stretch).width(Length.percent(100));
-}
-
-Widget ButtonWrap(Widget[] buttons, const(char)[][] labels, float maxWidth) @trusted
-{
-    const limit = maxWidth > 160 ? maxWidth : 160;
-    Widget[] rows;
-    Widget[] cur;
-    float used = 0;
-    foreach (i, b; buttons)
-    {
-        const w = (i < labels.length ? measureText(labels[i], 13, false) : 76) + 38;
-        if (cur.length && used + w > limit)
-        {
-            rows ~= HStack(cur).spacing(6).alignItems(AlignItems.Center);
-            cur = null;
-            used = 0;
-        }
-        cur ~= b;
-        used += w + 6;
-    }
-    if (cur.length)
-        rows ~= HStack(cur).spacing(6).alignItems(AlignItems.Center);
-    if (rows.length == 1)
-        return rows[0];
-    return VStack(rows).spacing(6).alignItems(AlignItems.Start).width(Length.percent(100));
-}
+// ClickRow, FieldBox, LongCol, and ButtonWrap are unified in `dui.kit` (publicly imported by `dui`).
+public import dui.kit : ButtonWrap, ClickRow, FieldBox, LongCol;

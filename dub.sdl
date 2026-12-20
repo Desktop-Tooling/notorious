@@ -3,10 +3,10 @@ description "Cross-platform desktop notes, checklists, and canvas studio (D + du
 authors "Desktop-Tooling contributors"
 copyright "Copyright © 2026, Desktop-Tooling contributors"
 license "BSL-1.0"
-version "0.6.0"
+version "0.6.1"
 
-dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="01f59bd827c2452ae96c3557d62538b4154b12e0"
-dependency "dew" version="~>0.1.16"
+dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="3b0a617ae52b13865ebb78b7544443e1a22c7de4"
+dependency "dew" repository="git+https://github.com/dlang-supplemental/dew.git" version="48817f9e4dbcf2c2b3214fe8cc232ab2abd1d392"
 dependency "text-engine-d" repository="git+https://github.com/dlang-supplemental/text-engine-d.git" version="9ed6d1d316c2bb1f43f30478f1ae08a0ff135d21"
 dependency "app-essentials" repository="git+https://github.com/dev-centr/app-essentials.git" version="74c87cc6bc6b69d1dab90468a38bf70cbfab9563"
 dependency "tgc" version="~>0.2.0"

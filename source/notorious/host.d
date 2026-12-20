@@ -594,35 +594,7 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         && app.lastPointerY <= s.closeBtnRect[1] + s.closeBtnRect[3]
         && s.closeBtnRect[2] > 0f;
     const closeHovered = ptrInClose || (s.hideCloseBtnId.valid && app.hoveredNode == s.hideCloseBtnId);
-    auto closeBtn = SoftCloseButton(
-        () @safe {
-            if (sp.onHideMain !is null)
-                sp.onHideMain();
-        },
-        &app.anims,
-        closeHovered,
-        30f,
-        13f,
-        "main-soft-close")
-        .hitTestRole(HitTestRole.closeButton);
-    hintPostPaint(closeBtn, (ref DisplayList list, const ref ThemeTokens tokens, float x, float y, float w, float h) @trusted {
-        sp.closeBtnRect = [x, y, w, h];
-    });
-    s.hideCloseBtnId = closeBtn.id;
-
     const bool isMax = s.isMaximized !is null && s.isMaximized();
-    auto minBtn = VectorIconButton(&iconWinMinimize, () @safe {
-        if (sp.onMinimize !is null)
-            sp.onMinimize();
-    }, ButtonVariant.plain, false, 30f, 13f, SurfaceRole.listRow)
-        .hitTestRole(HitTestRole.minimizeButton)
-        .cursor(CursorShape.Pointer);
-    auto maxBtn = VectorIconButton(isMax ? &iconWinRestore : &iconWinMaximize, () @safe {
-        if (sp.onMaximizeRestore !is null)
-            sp.onMaximizeRestore();
-    }, ButtonVariant.plain, false, 30f, 13f, SurfaceRole.listRow)
-        .hitTestRole(HitTestRole.maximizeButton)
-        .cursor(CursorShape.Pointer);
 
     // Centered top bar mode slider-throggle: Classic | Grid | Canvas
     auto modeOptions = [
@@ -645,35 +617,50 @@ Widget buildRoot(ref AppSession s, ref DuiApp app) @trusted
         },
         &app.anims);
 
-    auto topBar = hintSurface(
-        HStack(
-            VectorIcon(&iconNotoriousGlyph, 20),
-            Label("Notorious", LabelStyle.title3),
-            Spacer().windowDragRegion(true),
-            modeThroggle,
-            Spacer().windowDragRegion(true),
-            VectorIconButton(s.isDark ? lucideSun() : lucideMoon(), () @trusted {
-                sp.isDark = !sp.isDark;
-                sp.settings.hasThemeOverride = true;
-                sp.settings.isDark = sp.isDark;
-                saveNotoriousSettings(sp.store.rootDir, sp.settings);
-                ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
-                if (sp.onThemeChanged !is null)
-                    sp.onThemeChanged(sp.isDark);
-                ap.requestRebuild();
-            }),
-            Container().width(4).height(1),
-            minBtn,
-            maxBtn,
-            closeBtn,
-        )
-            .spacing(6)
-            .paddingXY(10, 6)
-            .width(Length.percent(100))
-            .height(42f)
-            .alignItems(AlignItems.Center)
-            .windowDragRegion(true),
-        SurfaceRole.titleBar, false);
+    WindowControlActions winActs;
+    winActs.onMinimize = () @safe {
+        if (sp.onMinimize !is null)
+            sp.onMinimize();
+    };
+    winActs.onMaximizeRestore = () @safe {
+        if (sp.onMaximizeRestore !is null)
+            sp.onMaximizeRestore();
+    };
+    winActs.onClose = () @safe {
+        if (sp.onHideMain !is null)
+            sp.onHideMain();
+    };
+    winActs.isMaximized = isMax;
+    winActs.softClose = true;
+    winActs.anims = &app.anims;
+    winActs.closeHovered = closeHovered;
+    winActs.closeAnimKey = "main-soft-close";
+    winActs.closeNodeIdOut = &s.hideCloseBtnId;
+
+    Widget[] leftKids = [
+        VectorIcon(&iconNotoriousGlyph, 20),
+        Label("Notorious", LabelStyle.title3),
+    ];
+    Widget[] rightKids = [
+        ThemeToggleButton(s.isDark, () @trusted {
+            sp.isDark = !sp.isDark;
+            sp.settings.hasThemeOverride = true;
+            sp.settings.isDark = sp.isDark;
+            saveNotoriousSettings(sp.store.rootDir, sp.settings);
+            ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
+            if (sp.onThemeChanged !is null)
+                sp.onThemeChanged(sp.isDark);
+            ap.requestRebuild();
+        }),
+    ];
+    auto topBar = WindowTitleBar(WindowChromeMode.rimless, leftKids, [modeThroggle], rightKids, winActs);
+    if (s.hideCloseBtnId.valid)
+    {
+        auto closeW = Widget(s.hideCloseBtnId, &app.dew.ui.store);
+        hintPostPaint(closeW, (ref DisplayList list, const ref ThemeTokens tokens, float x, float y, float w, float h) @trusted {
+            sp.closeBtnRect = [x, y, w, h];
+        });
+    }
 
     auto sidebar = buildSidebarPane(s.catalog,
         s.screen == Screen.settings, s.screen == Screen.about, s.screen == Screen.help_);
