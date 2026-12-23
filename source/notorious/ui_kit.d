@@ -272,5 +272,7 @@ ThumbRect[] scrollThumbs(ref NodeStore store) @trusted
     return r;
 }
 
-// ClickRow, FieldBox, LongCol, and ButtonWrap are unified in `dui.kit` (publicly imported by `dui`).
-public import dui.kit : ButtonWrap, ClickRow, FieldBox, LongCol;
+// ClickRow, FieldBox, LongCol, and ButtonWrap live in dui's v0.2.0 role packages (publicly imported by `dui`).
+public import dui.controls.button : ClickRow;
+public import dui.controls.text : FieldBox;
+public import dui.layout.stack : ButtonWrap, LongCol;

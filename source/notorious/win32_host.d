@@ -2082,7 +2082,12 @@ final class Win32HostWindow : IWin32Handler
     {
         if (hwnd is null)
             return;
-        const need = app.hasActiveAnimations();
+        bool need = false;
+        try
+            need = app.hasActiveAnimations();
+        catch (Exception)
+        {
+        }
         if (need && !animTimerActive)
         {
             lastFrameTick = GetTickCount64();
@@ -2842,7 +2847,12 @@ final class StickyHostWindow : IWin32Handler
     {
         if (hwnd is null)
             return;
-        const need = app.hasActiveAnimations();
+        bool need = false;
+        try
+            need = app.hasActiveAnimations();
+        catch (Exception)
+        {
+        }
         if (need && !animTimerActive)
         {
             lastFrameTick = GetTickCount64();

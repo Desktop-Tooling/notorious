@@ -6,12 +6,13 @@ import std.format : format;
 import std.uuid : randomUUID;
 import dew;
 import dui;
-import dui.color_picker;
-import dui.components : GhostIconButton;
-import dui.context_menu : buildContextMenu, ContextMenuItem, measureContextMenuSize,
-    setContextMenuPresenter, showContextMenu, standardTextContextMenuItems;
+import dui.color;
+import dui.controls.button : GhostIconButton;
+import dui.controls.pickers;
 import dui.icons_lucide;
-import dui.overlay;
+import dui.overlays.manager;
+import dui.overlays.menu : buildContextMenu, ContextMenuItem, measureContextMenuSize,
+    setContextMenuPresenter, showContextMenu, standardTextContextMenuItems;
 import dui.text_edit : TextEditState, textEditStateFor;
 import notorious.model;
 import notorious.store;

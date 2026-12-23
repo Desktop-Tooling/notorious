@@ -11,8 +11,9 @@ import std.string : splitLines, strip;
 
 import dew;
 import dui;
-import dui.color_picker : contrastTextFor, resolveStickyThemeColor;
-import dui.context_menu : DropdownButton, showContextMenu;
+import dui.color : contrastTextFor, resolveStickyThemeColor;
+import dui.controls.button : DropdownButton;
+import dui.overlays.menu : showContextMenu;
 import dui.icons_lucide;
 import dui.theme_paint : hintCustomPaint;
 
