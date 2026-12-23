@@ -2,6 +2,10 @@
 
 See also the link:https://desktop-tooling.github.io/docs/home/changelog/[Desktop Tooling Docs Hub Changelog].
 
+== 2026-12-23 — Update dew and dui to 0.1.23 (0.6.2)
+
+* Switched `dui` and `dew` to registry `~>0.1.23` (picking up layout centering, tooltip/meter updates, and theme/paint refinements).
+
 == 2026-12-20 — Unified 44px top bar, ThemeToggleButton, GDI+ high-zoom text & display zoom bounds (0.6.1)
 
 * Replaced the hand-rolled `42f` top bar with `dui`'s standardized `44px` `WindowTitleBar(WindowChromeMode.rimless, leftKids, [modeThroggle], rightKids, winActs)` using `softClose = true` and `closeNodeIdOut`.
